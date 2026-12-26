@@ -2,13 +2,14 @@
 """Run the real program on a screen that nobody sees, and use it like a person does."""
 import atexit
 import os
+import select
 import shutil
 import subprocess
 import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUILD = os.environ.get('BUILD', os.path.join(os.path.dirname(HERE), 'build'))
+BUILD = os.path.abspath(os.environ.get('BUILD', os.path.join(HERE, '../build')))
 SHIFT, LOCK, CTRL, BUTTON1 = 1, 2, 4, 256
 
 
@@ -52,10 +53,14 @@ class App:
         os.close(theirs)
         os.close(back)
         self.lines = os.fdopen(ours, 'r')
+        self.do('state')    # the answer comes when it is up and running
         time.sleep(wait)
 
     def do(self, *words):
         os.write(self.to, ('\t'.join(str(w) for w in words) + '\n').encode())
+        if not select.select([self.lines], [], [], 30)[0]:
+            self.process.kill()
+            raise TimeoutError(f'no answer to {words}: {self.stderr()}')
         return self.lines.readline().rstrip('\n')
 
     def key(self, name, state=0, code=0, wait=.05):

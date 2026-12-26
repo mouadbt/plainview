@@ -462,8 +462,10 @@ bool qoi_read(const struct input *in, struct image *img, struct movie *movie)
 			unsigned b = *p++;
 
 			if (b >= 0xfe) {
-				if (end - p < (b == 0xff ? 4 : 3))
+				if (end - p < (b == 0xff ? 4 : 3)) {
+					img->damaged = true;
 					break;
+				}
 				memcpy(now, p, b == 0xff ? 4 : 3);
 				p += b == 0xff ? 4 : 3;
 			} else if (b >> 6 == 0) {

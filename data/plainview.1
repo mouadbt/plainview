@@ -1,0 +1,81 @@
+.TH PLAINVIEW 1
+.SH NAME
+plainview \- just the picture, on the background of your terminal
+.SH SYNOPSIS
+.B plainview
+.IR FILE ...
+.br
+.B plainview
+.I FOLDER
+.SH DESCRIPTION
+Shows an image and nothing else. With one file, the arrow keys go through its
+folder, sorted like in the file manager. With more files, they go through these,
+in this order.
+.PP
+An original is never written to. Edits are saved as a new file,
+.IR NAME-edited .
+Only cropping offers to replace the original; the old one goes to the trash.
+.SH KEYS
+.TP
+.B Left, Right
+previous, next image
+.TP
+.B wheel, +, \-
+zoom; drag to move,
+.B 0
+to fit again
+.TP
+.B f
+full screen
+.TP
+.B i, d
+show the info; show it on every start
+.TP
+.B ?, b
+list of commands; show its button in the info
+.TP
+.B r, R, h, v
+rotate right, rotate left, mirror, turn upside down
+.TP
+.B c
+crop. 1 to 8 or Tab: shape, x: turn the shape, g: grid, arrows: move the box,
+Enter: done, then Enter to save a copy or r to replace the original
+.TP
+.B Ctrl+Z, Ctrl+S, Ctrl+C
+undo, save as a new file, copy the image
+.TP
+.B q, Esc
+close
+.SH FILES
+.TP
+.I ~/.config/plainview.conf
+Settings, all optional:
+.PP
+.nf
+.RS
+[plainview]
+show_info=true
+show_commands=true
+background=#1a1b26
+opacity=0.9
+accent=#b2b6fe
+colors=~/theme.json
+.RE
+.fi
+.PP
+.RS
+Without
+.BR background ,
+the one of kitty, foot, alacritty or ghostty is used. The other colors are
+.BR card ", " card_hi ", " card_top ", " text ", " sub ", " accent ", " on_accent ,
+.BR main ", " on_main ", " soft ", " on_soft " and " red ;
+.B colors
+is a file that has several of them.
+.RE
+.SH ENVIRONMENT
+.TP
+.B PLAINVIEW_DEBUG
+if set, the image libraries may write their complaints to the terminal
+.SH SEE ALSO
+.BR magick (1)
+opens the rare formats, if it is installed.

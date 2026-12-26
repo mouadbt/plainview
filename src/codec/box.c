@@ -6,7 +6,8 @@
  * a bad file manages to do in here: it can't open, change or delete a file,
  * can't use the network and can't start a program.
  *
- * Two locks, each good enough without the other:
+ * Two locks. Without Landlock, the readers of SVG and ImageMagick could still
+ * read (never write) other files; all the others can't open any:
  *   Landlock	which files can be opened (Linux 5.13 and later)
  *   seccomp	which system calls work at all
  *
@@ -165,10 +166,10 @@ static const int allowed[] = {
 	__NR_sendmsg, __NR_recvmsg, __NR_sendto, __NR_recvfrom,
 	__NR_munmap, __NR_mremap, __NR_madvise, __NR_brk, __NR_msync, __NR_mincore,
 	__NR_futex, __NR_set_robust_list, __NR_get_robust_list, __NR_set_tid_address,
-	__NR_sched_yield, __NR_sched_getaffinity, __NR_sched_setaffinity, __NR_sched_getparam,
+	__NR_sched_yield, __NR_sched_getaffinity, __NR_sched_getparam,
 	__NR_sched_getscheduler, __NR_sched_get_priority_max, __NR_sched_get_priority_min,
 	__NR_getpid, __NR_gettid, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
-	__NR_uname, __NR_sysinfo, __NR_getrusage, __NR_times, __NR_getrandom, __NR_prlimit64,
+	__NR_uname, __NR_sysinfo, __NR_getrusage, __NR_times, __NR_getrandom,
 	__NR_clock_gettime, __NR_clock_getres, __NR_clock_nanosleep, __NR_nanosleep,
 	__NR_gettimeofday, __NR_ppoll, __NR_eventfd2, __NR_pipe2,
 	__NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigreturn, __NR_sigaltstack,
@@ -225,6 +226,8 @@ static const int allowed_fonts[] = {
 /* what a helper program may not do, whatever Landlock says */
 static const int refused[] = {
 	__NR_socket, __NR_connect, __NR_bind, __NR_listen, __NR_accept4, __NR_kill, __NR_tkill,
+	__NR_tgkill, __NR_rt_sigqueueinfo, __NR_rt_tgsigqueueinfo, __NR_sched_setaffinity,
+	__NR_sched_setscheduler, __NR_sched_setparam, __NR_setpriority, __NR_kcmp,
 	__NR_ptrace, __NR_process_vm_readv, __NR_process_vm_writev,
 	__NR_unlinkat, __NR_renameat2, __NR_mkdirat, __NR_mknodat, __NR_linkat, __NR_symlinkat,
 	__NR_fchmod, __NR_fchmodat, __NR_fchown, __NR_fchownat, __NR_truncate, __NR_utimensat,
@@ -237,6 +240,15 @@ static const int refused[] = {
 	__NR_clock_settime, __NR_adjtimex, __NR_name_to_handle_at, __NR_open_by_handle_at,
 #ifdef __NR_accept
 	__NR_accept,
+#endif
+#ifdef __NR_shmget	/* where programs share pictures with X11 */
+	__NR_shmget, __NR_shmat, __NR_shmctl, __NR_msgget, __NR_msgctl, __NR_semget, __NR_semctl,
+#endif
+#ifdef __NR_ipc
+	__NR_ipc,
+#endif
+#ifdef __NR_process_madvise
+	__NR_process_madvise,
 #endif
 #ifdef __NR_renameat
 	__NR_renameat,
@@ -316,6 +328,8 @@ static bool lock_calls(enum box kind)
 	add(&f, BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS, 0, 0);
 	add(&f, BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr), 0, 0);
 
+	/* our own limits, not those of other programs */
+	when_bits(&f, __NR_prlimit64, 0, ~0u, ERROR(EPERM), ok);
 	if (kind == BOX_PROGRAM) {
 		for (size_t i = 0; i < sizeof(refused) / sizeof(*refused); i++)
 			when(&f, refused[i], ERROR(EPERM));

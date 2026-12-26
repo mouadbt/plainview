@@ -4,13 +4,13 @@
 #ifdef HAVE_AVIF
 
 #include <avif/avif.h>
-#include <string.h>
 #include <unistd.h>
 
 struct avif_movie {
 	avifDecoder *decoder;
 	struct movie *movie;
-	bool deep;
+	struct blob icc;	/* the same for all frames */
+	bool deep, started;
 };
 
 static struct blob color_of(const avifImage *image)
@@ -47,7 +47,10 @@ static bool avif_step(void *state, struct image *img)
 	if (avifImageYUVToRGB(image, &rgb) != AVIF_RESULT_OK)
 		return false;
 	img->opaque = !d->alphaPresent;
-	img->icc = color_of(image);
+	if (!m->started)
+		m->icc = color_of(image);
+	m->started = true;
+	img->icc = m->icc;
 
 	/* first turned (the other way round), then mirrored */
 	if (image->transformFlags & AVIF_TRANSFORM_IROT)
@@ -66,7 +69,7 @@ static void avif_rewind(void *state)
 {
 	struct avif_movie *m = state;
 
-	avifDecoderReset(m->decoder);
+	(void)!avifDecoderReset(m->decoder);	/* if it fails, so does the next step */
 }
 
 bool avif_read(const struct input *in, struct image *img, struct movie *movie)
@@ -91,7 +94,7 @@ bool avif_read(const struct input *in, struct image *img, struct movie *movie)
 		fail(FAIL_BROKEN, "%s", avifResultToString(result));
 
 	m = mem(1, sizeof(*m));
-	*m = (struct avif_movie){ d, movie, in->save };
+	*m = (struct avif_movie){ .decoder = d, .movie = movie, .deep = in->save };
 	if (!avif_step(m, img))
 		fail(FAIL_BROKEN, "%s", d->diag.error[0] ? d->diag.error : "broken AVIF");
 	img->exif = exif_strip_header((struct blob){ d->image->exif.data, d->image->exif.size });

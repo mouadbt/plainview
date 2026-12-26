@@ -32,6 +32,9 @@ static void begin(struct jxl *j)
 		events |= JXL_DEC_BOX;
 	JxlDecoderSubscribeEvents(j->decoder, events);
 	JxlDecoderSetDecompressBoxes(j->decoder, JXL_TRUE);
+#if SINCE(0, 8)
+	JxlDecoderSetUnpremultiplyAlpha(j->decoder, JXL_TRUE);
+#endif
 	JxlDecoderSetInput(j->decoder, j->in.data, j->in.size);
 	JxlDecoderCloseInput(j->decoder);
 }
@@ -48,6 +51,8 @@ static void read_color(struct jxl *j, const JxlPixelFormat *format)
 		JxlColorEncodingSetToSRGB(&srgb, j->info.num_color_channels == 1);
 		JxlDecoderSetPreferredColorProfile(j->decoder, &srgb);
 	}
+	if (j->icc.size)	/* an animation that starts again */
+		return;
 #if SINCE(0, 8)
 	(void)format;
 	if (JxlDecoderGetICCProfileSize(j->decoder, target, &size) || !size)

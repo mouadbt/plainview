@@ -102,17 +102,34 @@ void image_new(struct image *img, uint32_t w, uint32_t h, unsigned depth)
 	img->fd = c->fd;
 }
 
+/* The place in the list that points to the memory of this image. */
+static struct chunk **chunk_of(const struct image *img)
+{
+	struct chunk **c = &chunks;
+
+	while (*c && ((*c)->fd < 0 || (*c)->fd != img->fd))
+		c = &(*c)->next;
+	if (!*c)
+		abort();
+	return c;
+}
+
+/* Our view of the pixels goes away; they stay in img->fd. */
+void image_unmap(struct image *img)
+{
+	struct chunk *c = *chunk_of(img);
+
+	munmap(c->map, c->size);
+	c->map = NULL;
+	img->px = NULL;
+}
+
 void image_free(struct image *img)
 {
-	for (struct chunk **c = &chunks; *c; c = &(*c)->next) {
-		struct chunk *old = *c;
+	struct chunk **c = chunk_of(img), *old = *c;
 
-		if (old->map != img->px)
-			continue;
-		*c = old->next;
-		chunk_drop(old);
-		break;
-	}
+	*c = old->next;
+	chunk_drop(old);
 	img->px = NULL;
 	img->fd = -1;
 }
@@ -306,12 +323,12 @@ void image_edit(struct image *img, struct edit edit)
 	*img = out;
 }
 
-/* Files of gray images stay gray. */
+/* Files of gray images stay gray; not with a profile, that is always about RGB here. */
 bool image_is_gray(const struct image *img)
 {
 	size_t n = (size_t)img->w * img->h;
 
-	if (!img->gray)
+	if (!img->gray || img->icc.size)
 		return false;
 	if (img->depth == 8) {
 		const uint8_t *p = img->px;

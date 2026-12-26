@@ -47,7 +47,8 @@ static tmsize_t file_write(thandle_t handle, void *from, tmsize_t n)
 		output_add(f->out, zeros, f->at - f->out->size < sizeof(zeros) ?
 			   f->at - f->out->size : sizeof(zeros));
 	over = f->out->size - f->at < (size_t)n ? f->out->size - f->at : (size_t)n;
-	memcpy(f->out->data + f->at, from, over);
+	if (over)
+		memcpy(f->out->data + f->at, from, over);
 	output_add(f->out, (const uint8_t *)from + over, n - over);
 	f->at += n;
 	return n;
@@ -195,7 +196,7 @@ bool tiff_read(const struct input *in, struct image *img, struct movie *movie)
 bool tiff_write(struct image *img, struct output *out)
 {
 	struct file file = { .out = out };
-	bool gray = image_is_gray(img) && !img->icc.size;
+	bool gray = image_is_gray(img);
 	unsigned colors = gray ? 1 : 3, samples = colors + !img->opaque, part = img->depth / 8;
 	uint16_t alpha = EXTRASAMPLE_UNASSALPHA;
 	uint8_t *line = mem(img->w, 8);

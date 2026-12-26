@@ -65,11 +65,10 @@ static void send_pixels(struct image *img, unsigned flags, int delay)
 		reply.height = img->full_w;
 	}
 	/* from here on nobody can change them, the window checks that */
-	munmap(img->px, img->size);
+	image_unmap(img);
 	if (fcntl(img->fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL))
 		fail(FAIL_BROKEN, "can't share the pixels: %s", strerror(errno));
 	send_reply(&reply, img->fd);
-	img->px = NULL;
 	image_free(img);
 }
 
@@ -133,7 +132,7 @@ static void read_image(const struct input *in, struct image *img, struct movie *
 /* To what the window draws: sRGB, 8 bits, upright, not bigger than needed. */
 static void prepare(const struct input *in, struct image *img)
 {
-	uint32_t fit_w = in->fit_w, fit_h = in->fit_h;
+	uint32_t fit_w = in->fit_w, fit_h = in->fit_h, full_w = img->full_w, full_h = img->full_h;
 
 	if (img->turn.quarter % 2) {
 		fit_w = in->fit_h;
@@ -146,26 +145,22 @@ static void prepare(const struct input *in, struct image *img)
 	image_shrink(img, fit_w, fit_h);
 	color_to_srgb(img);	/* after it was made smaller: less work */
 	image_edit(img, (struct edit){ .turn = img->turn });
+	img->full_w = full_w;	/* stays the size in the file */
+	img->full_h = full_h;
 }
 
 static void view(const struct input *in, bool magick)
 {
 	struct image img = { 0 };
 	struct movie movie = { 0 };
-	uint32_t w, h;
 	unsigned flags = 0;
 
 	if (magick)
 		magick_read(in, &img);
 	else
 		read_image(in, &img, &movie);
-	w = img.full_w;
-	h = img.full_h;
 	prepare(in, &img);
-	/* full_w x full_h stays the size in the file */
-	img.full_w = w;
-	img.full_h = h;
-	if ((uint64_t)img.w * img.h == (uint64_t)w * h)
+	if ((uint64_t)img.w * img.h == (uint64_t)img.full_w * img.full_h)
 		flags |= IS_WHOLE;
 	flags |= (img.opaque ? IS_OPAQUE : 0) | (img.more ? HAS_MORE : 0) |
 		 (img.damaged ? IS_DAMAGED : 0) | (movie.next ? IS_ANIMATED : 0);

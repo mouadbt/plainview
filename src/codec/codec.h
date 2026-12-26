@@ -69,6 +69,7 @@ extern uint64_t memory_limit;	/* bytes for one image */
 void *mem(size_t count, size_t size);	/* zeroed, never NULL */
 void mem_reset(void);			/* forget everything; for the fuzzer */
 void image_new(struct image *img, uint32_t w, uint32_t h, unsigned depth);
+void image_unmap(struct image *img);
 void image_free(struct image *img);
 void image_to_8_bits(struct image *img);
 void image_to_native(struct image *img);

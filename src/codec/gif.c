@@ -62,14 +62,16 @@ static void unpack(const struct gif *g, size_t at, uint8_t *to, size_t n)
 {
 	uint16_t prefix[4096];
 	uint8_t suffix[4096], stack[4096];
-	unsigned root = byte(g, at), clear = 1u << root, size = root + 1, next = clear + 2;
+	unsigned root = byte(g, at), clear, size, next, first = 0, depth;
 	struct bits b = { .g = g, .at = at + 1 };
 	int code, old = -1;
-	unsigned first = 0, depth;
 	size_t done = 0;
 
 	if (root < 1 || root > 8)
 		return;
+	clear = 1u << root;
+	size = root + 1;
+	next = clear + 2;
 	for (unsigned i = 0; i < clear; i++)
 		suffix[i] = i;
 	while (done < n && (code = next_code(&b, size)) >= 0) {

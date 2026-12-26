@@ -1,9 +1,11 @@
 # plainview: just the picture.
 #
-#   make                        build
-#   make check                  tests, with the memory checkers on
-#   make install                into /usr/local (needs root)
-#   make install PREFIX=~/.local	only for you
+#   make                         build
+#   make install                 into /usr/local (needs root)
+#   make install PREFIX=~/.local only for you
+#   make uninstall               with the same PREFIX
+#   make -j check                tests, also with the memory checkers on
+#   make fuzz SECONDS=60         broken files for our own readers (needs clang)
 #
 # Leave a format out:  make WITHOUT="jxl heif"
 
@@ -66,7 +68,10 @@ CODEC_LDLIBS := $(shell $(PKG) --libs $(CODEC_LIBS)) -lm
 APP   = $(patsubst src/%.c,$(B)/%.o,$(wildcard src/app/*.c))
 CODEC = $(patsubst src/%.c,$(B)/%.o,$(wildcard src/codec/*.c))
 
+missing = $(strip $(foreach f,WEBP AVIF HEIF JXL TIFF RSVG TURBOJPEG,$(if $(filter -DHAVE_$f,$(FORMATS)),,$f)))
+
 all: $(B)/plainview $(B)/plainview-codec
+	$(if $(missing),@echo "built without: $(missing) (their libraries were not found)")
 
 $(B)/plainview: $(APP)
 	$(CC) $(CFLAGS) $(HARDEN_LD) $(LDFLAGS) -o $@ $^ -Wl,--as-needed $(APP_LDLIBS)
@@ -84,7 +89,71 @@ $(B)/codec/%.o: src/codec/%.c
 
 -include $(APP:.o=.d) $(CODEC:.o=.d)
 
+# --- install ---
+
+# the desktop only looks for programs in these; with others it has to know the way
+command = $(if $(filter /usr /usr/local,$(PREFIX)),plainview,$(bindir)/plainview)
+
+install: all
+	install -Dm755 $(B)/plainview $(DESTDIR)$(bindir)/plainview
+	install -Dm755 $(B)/plainview-codec $(DESTDIR)$(libexec)/plainview-codec
+	install -Dm644 data/plainview.1 $(DESTDIR)$(datadir)/man/man1/plainview.1
+	install -d $(DESTDIR)$(datadir)/applications
+	sed 's|^Exec=plainview|Exec=$(command)|' data/plainview.desktop > $(DESTDIR)$(datadir)/applications/plainview.desktop
+	chmod 644 $(DESTDIR)$(datadir)/applications/plainview.desktop
+	$(if $(DESTDIR),,-update-desktop-database -q $(datadir)/applications 2>/dev/null)
+
+uninstall:
+	rm -f $(DESTDIR)$(bindir)/plainview $(DESTDIR)$(libexec)/plainview-codec
+	rm -f $(DESTDIR)$(datadir)/man/man1/plainview.1 $(DESTDIR)$(datadir)/applications/plainview.desktop
+	-rmdir $(DESTDIR)$(libexec) 2>/dev/null
+	$(if $(DESTDIR),,-update-desktop-database -q $(datadir)/applications 2>/dev/null)
+
+# --- tests ---
+
+CHECKED = $(MAKE) --no-print-directory B=build-check HARDEN= HARDEN_LD= CPPFLAGS=-DNO_BOX \
+	CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+export ASAN_OPTIONS = detect_leaks=0
+
+$(B)/drive.so: tests/drive.c
+	@mkdir -p $(@D)
+	$(CC) $(ALL) -shared -fPIC $(APP_CFLAGS) -o $@ $< $(APP_LDLIBS)
+
+$(B)/escape: tests/escape.c src/codec/box.c src/codec/codec.h
+	@mkdir -p $(@D)
+	$(CC) $(ALL) -pie -o $@ tests/escape.c src/codec/box.c
+
+checked:
+	+$(CHECKED) all build-check/drive.so
+
+check: check-box check-reader check-reader-checked check-window check-window-checked
+
+check-box: $(B)/escape
+	@for kind in 0 1 2; do $(B)/escape $$kind README.md || exit 1; done
+
+check-reader: all
+	@python3 -B tests/reader.py
+
+check-reader-checked: checked
+	@CODEC=build-check/plainview-codec python3 -B tests/reader.py
+
+check-window: all $(B)/drive.so
+	@if command -v broadwayd >/dev/null; then python3 -B tests/window.py 97; \
+	 else echo "window: skipped, needs broadwayd (comes with GTK 3)"; fi
+
+check-window-checked: checked
+	@if command -v broadwayd >/dev/null; then BUILD=build-check python3 -B tests/window.py 98; fi
+
+SECONDS ?= 60
+fuzz:
+	@mkdir -p build-check/found
+	clang -std=gnu11 -g -O1 -DNO_BOX -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+		$(CODEC_CFLAGS) -o build-check/fuzz tests/fuzz.c \
+		$(patsubst %,src/codec/%.c,image color exif gif png small) $(CODEC_LDLIBS)
+	build-check/fuzz -max_total_time=$(SECONDS) -max_len=20000 -artifact_prefix=build-check/ build-check/found
+
 clean:
 	rm -rf build build-check
 
-.PHONY: all clean
+.PHONY: all install uninstall clean checked check check-box check-reader check-reader-checked \
+	check-window check-window-checked fuzz
