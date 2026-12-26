@@ -1,3 +1,5 @@
 build
 build-check
 compile_flags.txt
+arch/*
+!arch/PKGBUILD

@@ -51,11 +51,11 @@ int main(int argc, char **argv)
 
 	/* the name of the window for window managers, and of our .desktop file for Wayland */
 	g_set_prgname("plainview");
-	gdk_set_program_class("plainview");
 	if (!gtk_init_check(&argc, &argv)) {
 		fputs("plainview: there is no screen to show it on\n", stderr);
 		return 1;
 	}
+	gdk_set_program_class("plainview");	/* GTK has just made it "Plainview" */
 
 	one = files->len == 1;
 	if (one && g_file_query_file_type(files->pdata[0], G_FILE_QUERY_INFO_NONE, NULL) ==
