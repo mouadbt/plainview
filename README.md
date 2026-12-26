@@ -49,7 +49,7 @@ Free and open-source under GPL-3.0.
 - **Crop**: Fixed shapes or free, upright or wide, with a grid.
 - **Safe Saving**: Edits go to a new file. Replacing the original is only offered after a crop, and the old one goes to the trash.
 - **Copy**: The edited picture, ready to paste.
-- **Lightweight**: 260 KB, some 30 MB of memory, no CPU when idle.
+- **Lightweight**: 300 KB, some 30 MB of memory, no CPU when idle.
 - **Keyboard and Mouse**: Works with both, also with non-latin keyboard layouts.
 
 ## Tech Stack

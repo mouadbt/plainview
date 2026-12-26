@@ -21,7 +21,7 @@ datadir  = $(PREFIX)/share
 CC      ?= cc
 PKG     ?= pkg-config
 B       ?= build
-CFLAGS  ?= -O2 -g
+CFLAGS  ?= -O2
 WARN     = -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wno-missing-field-initializers
 # what distributions use to make a mistake in here harmless
 HARDEN  ?= -fstack-protector-strong -fPIE -D_FORTIFY_SOURCE=2
