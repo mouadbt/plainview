@@ -1,6 +1,6 @@
 # Plainview
 
-![Version](https://img.shields.io/badge/version-1.0.0-purple)
+![Version](https://img.shields.io/badge/version-1.0.1-purple)
 ![Linux](https://img.shields.io/badge/Linux-supported-blue?logo=linux&logoColor=white)
 ![C](https://img.shields.io/badge/C-GTK_3-blue?logo=c&logoColor=white)
 ![No Tracking](https://img.shields.io/badge/tracking-none-lightgrey)

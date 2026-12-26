@@ -9,9 +9,11 @@
 #
 # Leave a format out:  make WITHOUT="jxl heif"
 
-VERSION  = 1.0.0
+VERSION  = 1.0.1
 PREFIX  ?= /usr/local
 DESTDIR ?=
+# not every shell turns the ~ of PREFIX=~/.local into the home folder
+override PREFIX := $(patsubst ~/%,$(HOME)/%,$(PREFIX))
 bindir   = $(PREFIX)/bin
 libexec  = $(PREFIX)/lib/plainview
 datadir  = $(PREFIX)/share
@@ -130,10 +132,19 @@ $(B)/escape: tests/escape.c src/codec/box.c src/codec/codec.h
 checked:
 	+$(CHECKED) all build-check/drive.so build-check/slow.so
 
-check: check-box check-reader check-reader-checked check-window check-window-checked
+check: check-box check-install check-reader check-reader-checked check-window check-window-checked
 
 check-box: $(B)/escape
 	@for kind in 0 1 2; do $(B)/escape $$kind README.md || exit 1; done
+
+# into a home folder of its own, and away again
+check-install: all
+	@rm -rf $(B)/home && mkdir -p $(B)/home
+	@HOME=$(CURDIR)/$(B)/home $(MAKE) -s --no-print-directory install 'PREFIX=~/.local'
+	@grep -qxF 'Exec=$(CURDIR)/$(B)/home/.local/bin/plainview %U' $(B)/home/.local/share/applications/plainview.desktop
+	@test -x $(B)/home/.local/bin/plainview -a -x $(B)/home/.local/lib/plainview/plainview-codec
+	@HOME=$(CURDIR)/$(B)/home $(MAKE) -s --no-print-directory uninstall 'PREFIX=~/.local'
+	@test -z "$$(find $(B)/home -name 'plainview*')" && echo "install: passed"
 
 check-reader: all
 	@python3 -B tests/reader.py
@@ -159,5 +170,5 @@ fuzz:
 clean:
 	rm -rf build build-check
 
-.PHONY: all install uninstall clean checked check check-box check-reader check-reader-checked \
-	check-window check-window-checked fuzz
+.PHONY: all install uninstall clean checked check check-box check-install check-reader \
+	check-reader-checked check-window check-window-checked fuzz
