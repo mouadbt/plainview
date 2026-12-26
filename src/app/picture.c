@@ -206,6 +206,15 @@ void picture_need_full(struct picture *p)
 		p->full_reader = reader_start(p->fd, arguments, on_full, p);
 }
 
+/* Not on the screen any more: all the pixels go, the preview can stay. */
+void picture_rest(struct picture *p)
+{
+	if (p->full_reader)
+		reader_stop(p->full_reader);
+	p->full_reader = NULL;
+	g_clear_pointer(&p->full, cairo_surface_destroy);
+}
+
 /* One at a time. When it is there, the next draw asks for what it needs by then. */
 void picture_need_drawing(struct picture *p, const struct ask *ask)
 {

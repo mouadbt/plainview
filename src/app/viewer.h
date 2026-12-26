@@ -148,6 +148,7 @@ struct picture *picture_ref(struct picture *p);
 void picture_unref(struct picture *p);
 void picture_play(struct picture *p);
 void picture_need_full(struct picture *p);
+void picture_rest(struct picture *p);
 void picture_need_drawing(struct picture *p, const struct ask *ask);
 
 /* save.c */

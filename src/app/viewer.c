@@ -244,8 +244,10 @@ static void show(struct viewer *v, struct picture *p)
 	const int count = v->files->len;
 
 	v->pic = picture_ref(p);
-	picture_unref(old);
 	screen_forget(v);
+	if (old && old != p)
+		picture_rest(old);
+	picture_unref(old);
 	v->placing = false;
 	if (p->state == READY)
 		redo_edits(v);
@@ -590,8 +592,7 @@ static void measure_screens(struct viewer *v)
 {
 	GdkDisplay *display = gtk_widget_get_display(v->window);
 
-	v->screen_w = 800;
-	v->screen_h = 600;
+	v->screen_w = v->screen_h = 0;
 	for (int i = 0; i < gdk_display_get_n_monitors(display); i++) {
 		GdkMonitor *monitor = gdk_display_get_monitor(display, i);
 		int factor = gdk_monitor_get_scale_factor(monitor);
@@ -600,6 +601,10 @@ static void measure_screens(struct viewer *v)
 		gdk_monitor_get_geometry(monitor, &r);
 		v->screen_w = MAX(v->screen_w, r.width * factor);
 		v->screen_h = MAX(v->screen_h, r.height * factor);
+	}
+	if (v->screen_w < 640 || v->screen_h < 480) {	/* it doesn't know */
+		v->screen_w = 1920;
+		v->screen_h = 1080;
 	}
 }
 
@@ -631,7 +636,6 @@ struct viewer *viewer_new(GPtrArray *files, unsigned index)
 				       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	g_object_unref(css);
 	gtk_window_set_default_size(GTK_WINDOW(v->window), 1000, 700);
-	gtk_window_set_icon_name(GTK_WINDOW(v->window), "image-x-generic");
 
 	g_object_get(gtk_widget_get_settings(v->window), "gtk-enable-animations", &animate, NULL);
 	v->pen.widget = v->area;
