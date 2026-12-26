@@ -136,6 +136,23 @@ check("then it closes", app.process.poll() == 0, app.process.poll())
 check("without a word", app.stderr() in ("", "Can't open c.gif: " + app.stderr()[18:]), app.stderr())
 app.close()
 
+# what another program gets from the clipboard, also after the window is closed
+app = drive.App(screen, f"{photos}/A.png")
+app.key("r")
+app.key("c", drive.CTRL, wait=.5)
+app.do("paste", home + "/pasted.png")
+new, old = client.view(home + "/pasted.png"), client.view(f"{photos}/A.png")
+check("the clipboard has the turned image", (new.width, new.height) == (40, 60) and
+      all(new.pixel(39 - y, x) == old.pixel(x, y) for x in range(60) for y in range(40)))
+app.key("z", drive.CTRL)
+app.key("q", wait=.4)
+check("gone from the screen, not from the clipboard", app.process.poll() is None and not app.state()[1])
+app.do("paste", home + "/again.png")
+check("still the same", digest(home + "/again.png") == digest(home + "/pasted.png"))
+app.do("copy", "something else")
+wait_for("the end when it is not needed any more", lambda: app.process.poll() == 0)
+app.close()
+
 # settings are kept, and so is what a person wrote in there
 conf = home + "/config/plainview.conf"
 with open(conf, "w") as f:

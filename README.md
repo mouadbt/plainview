@@ -94,6 +94,9 @@ colors: `card` `card_hi` `card_top` `text` `sub` `accent` `on_accent` `main` `on
 `soft` `on_soft` `red`. `colors=~/some/theme.json` reads them from a file with
 `"name": "#rrggbb"` in it.
 
+A blur behind the window is made by your compositor (picom, KWin, Hyprland ...): give
+the window class `plainview` the same rule as your terminal.
+
 ## Limits
 
 - SVG and animations are view only.

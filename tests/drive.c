@@ -115,6 +115,19 @@ static void tell(GtkWidget *top, GtkWidget *area)
 	g_free(text);
 }
 
+/* What another program would get from the clipboard. */
+static void paste(const char *path)
+{
+	GtkSelectionData *got = gtk_clipboard_wait_for_contents(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+								gdk_atom_intern_static_string("image/png"));
+
+	if (!got)
+		return;
+	g_file_set_contents(path, (const char *)gtk_selection_data_get_data(got),
+			    gtk_selection_data_get_length(got), NULL);
+	gtk_selection_data_free(got);
+}
+
 static gboolean on_line(GIOChannel *in, GIOCondition condition, gpointer data)
 {
 	GtkWidget *top = window(), *area = top ? gtk_bin_get_child(GTK_BIN(top)) : NULL;
@@ -140,6 +153,10 @@ static gboolean on_line(GIOChannel *in, GIOCondition condition, gpointer data)
 			gtk_window_resize(GTK_WINDOW(top), atoi(word[1]), atoi(word[2]));
 		else if (!strcmp(word[0], "shot") && n == 3)
 			shot(area, word[1], g_ascii_strtod(word[2], NULL));
+		else if (!strcmp(word[0], "paste") && n == 2)
+			paste(word[1]);
+		else if (!strcmp(word[0], "copy") && n == 2)
+			gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), word[1], -1);
 		answer("ok");
 	}
 	g_strfreev(word);
