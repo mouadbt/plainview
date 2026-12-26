@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
@@ -105,11 +106,22 @@ int main(int argc, char **argv)
 	refused("new namespace", unshare(CLONE_NEWUSER));
 	refused("io_uring", syscall(SYS_io_uring_setup, 1, memory));
 	refused("bpf", syscall(SYS_bpf, 0, memory, 64));
+	refused("a message queue", syscall(SYS_msgget, IPC_PRIVATE, IPC_CREAT | 0600));
+	refused("priority of the parent", syscall(SYS_ioprio_set, 1, boss, 3 << 13));
+#ifdef __x86_64__
+	refused("internet (x32)", syscall(0x40000000 | SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	refused("a socket (x32)", syscall(0x40000000 | SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	refused("delete a file (x32)", syscall(0x40000000 | SYS_unlink, file));
+#endif
 	works("its own limits", getrlimit(RLIMIT_NOFILE, &limit));
 	works("its own memory", mapped(mmap(NULL, page, PROT_READ | PROT_WRITE,
 					    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)));
 	works("a file in memory", memfd_create("x", 0));
 	works("a pipe", pipe2(fds, 0));
+	works("a second handle", fcntl(fds[0], F_DUPFD_CLOEXEC, 10));
+	refused("signals through a pipe", fcntl(fds[0], F_SETOWN, boss));
+	refused("signals through a pipe (2)", fcntl(fds[0], F_SETSIG, SIGKILL));
+	refused("commands for a device", ioctl(fds[0], FIONREAD, &s));
 
 	fflush(stdout);
 	if (kind == BOX_PROGRAM) {

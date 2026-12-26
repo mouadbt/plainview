@@ -9,7 +9,7 @@ import subprocess
 REPLY = struct.Struct("=4I2d3Ii Q200s")
 ASK = struct.Struct("=4I3d")
 PIXELS, FILE, FAILED = 1, 2, 3
-WHOLE, OPAQUE, ANIMATED, VECTOR, MORE, DAMAGED = 1, 2, 4, 8, 16, 32
+WHOLE, OPAQUE, ANIMATED, VECTOR, MORE, DAMAGED, OTHER = 1, 2, 4, 8, 16, 32, 64
 CODEC = os.environ.get("CODEC", os.path.join(os.path.dirname(__file__), "../build/plainview-codec"))
 
 

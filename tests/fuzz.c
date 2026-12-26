@@ -29,7 +29,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	} readers[] = {
 		{ gif_read, "gif" }, { bmp_read, "bmp" }, { ico_read, "ico" }, { pnm_read, "pnm" },
 		{ qoi_read, "qoi" }, { farbfeld_read, "ff" }, { tga_read, "tga" }, { zip_read, "kra" },
-		{ png_read, "png" },
+		{ png_read, "png" }, { tiff_read, "tif" },
 	};
 	const size_t count = sizeof(readers) / sizeof(*readers);
 	struct input in = { 0 };

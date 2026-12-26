@@ -323,12 +323,12 @@ void image_edit(struct image *img, struct edit edit)
 	*img = out;
 }
 
-/* Files of gray images stay gray; not with a profile, that is always about RGB here. */
+/* Files of gray images stay gray, unless their profile is about RGB. */
 bool image_is_gray(const struct image *img)
 {
 	size_t n = (size_t)img->w * img->h;
 
-	if (!img->gray || img->icc.size)
+	if (!img->gray || !color_fits(img->icc, true))
 		return false;
 	if (img->depth == 8) {
 		const uint8_t *p = img->px;
@@ -344,6 +344,27 @@ bool image_is_gray(const struct image *img)
 				return false;
 	}
 	return true;
+}
+
+/*
+ * A row as files want it: gray or RGB, then alpha if there is any. Its size.
+ * It never gets longer, so row after row can be packed where the image is.
+ */
+size_t image_row(const struct image *img, uint32_t y, bool gray, uint8_t *to)
+{
+	const size_t part = img->depth / 8, colors = (gray ? 1 : 3) * part;
+	const uint8_t *p = img->px + (size_t)y * img->w * 4 * part;
+	uint8_t *q = to;
+
+	for (uint32_t x = 0; x < img->w; x++, p += 4 * part) {
+		memmove(q, p, colors);
+		q += colors;
+		if (!img->opaque) {
+			memmove(q, p + 3 * part, part);
+			q += part;
+		}
+	}
+	return q - to;
 }
 
 void output_add(struct output *out, const void *data, size_t size)

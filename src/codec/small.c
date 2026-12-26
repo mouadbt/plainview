@@ -33,8 +33,8 @@ static unsigned under_mask(uint32_t v, uint32_t mask)
 	return ((uint64_t)((v & mask) >> shift) * 255 + max / 2) / max;
 }
 
-/* Fills indexes, a byte for each pixel, from the lowest row up. */
-static void unpack_rle(const struct dib *d, unsigned bpp, uint8_t *to, uint32_t w, uint32_t h)
+/* Fills indexes, a byte for each pixel, from the lowest row up. False: it ends too early. */
+static bool unpack_rle(const struct dib *d, unsigned bpp, uint8_t *to, uint32_t w, uint32_t h)
 {
 	size_t at = d->pixels;
 	uint32_t x = 0, y = 0;
@@ -50,10 +50,10 @@ static void unpack_rle(const struct dib *d, unsigned bpp, uint8_t *to, uint32_t 
 			x = 0;
 			y++;
 		} else if (v == 1) {
-			return;
+			return true;
 		} else if (v == 2) {
 			if (at + 2 > d->size)
-				return;
+				return false;
 			x += d->data[at];
 			y += d->data[at + 1];
 			at += 2;
@@ -61,7 +61,7 @@ static void unpack_rle(const struct dib *d, unsigned bpp, uint8_t *to, uint32_t 
 			size_t bytes = bpp == 8 ? v : (v + 1) / 2;
 
 			if (bytes > d->size - at)
-				return;
+				return false;
 			for (unsigned i = 0; i < v && x < w; i++, x++) {
 				unsigned b = d->data[at + (bpp == 8 ? i : i / 2)];
 
@@ -70,6 +70,7 @@ static void unpack_rle(const struct dib *d, unsigned bpp, uint8_t *to, uint32_t 
 			at += (bytes + 1) & ~(size_t)1;
 		}
 	}
+	return y >= h || (y == h - 1 && x >= w);	/* some leave out the end mark */
 }
 
 static void read_dib(struct dib *d, struct image *img)
@@ -147,7 +148,7 @@ static void read_dib(struct dib *d, struct image *img)
 	img->lossless = true;
 	if (packing == 1 || packing == 2) {
 		indexes = mem((size_t)w * h, 1);
-		unpack_rle(d, bpp, indexes, w, h);
+		img->damaged = !unpack_rle(d, bpp, indexes, w, h);
 	}
 	row = ((size_t)w * bpp + 31) / 32 * 4;
 	for (uint32_t i = 0; i < h; i++) {

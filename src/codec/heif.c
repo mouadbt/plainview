@@ -37,7 +37,7 @@ static void check(struct heif_error error)
 		fail(FAIL_BROKEN, "%s", error.message);
 }
 
-static struct blob get_icc(const struct heif_image_handle *handle)
+static struct blob get_icc(const struct heif_image_handle *handle, struct image *img)
 {
 	size_t size = heif_image_handle_get_raw_color_profile_size(handle);
 	struct heif_color_profile_nclx *n = NULL;
@@ -56,6 +56,11 @@ static struct blob get_icc(const struct heif_image_handle *handle)
 				n->color_primary_red_x, n->color_primary_red_y,
 				n->color_primary_green_x, n->color_primary_green_y,
 				n->color_primary_blue_x, n->color_primary_blue_y });
+		if (n->color_primaries != heif_color_primaries_unspecified &&
+		    n->transfer_characteristics != heif_transfer_characteristic_unspecified) {
+			img->primaries = n->color_primaries;
+			img->transfer = n->transfer_characteristics;
+		}
 		heif_nclx_color_profile_free(n);
 	}
 	return icc;
@@ -118,10 +123,15 @@ bool heif_read(const struct input *in, struct image *img, struct movie *movie)
 		}
 	}
 	img->opaque = !heif_image_handle_has_alpha_channel(handle);
-	img->icc = get_icc(handle);
+	img->icc = get_icc(handle, img);
 	img->exif = get_exif(handle);
 	img->upright = true;	/* the library turns it */
-	img->more = heif_context_get_number_of_top_level_images(context) > 1;
+	img->more = heif_context_get_number_of_top_level_images(context) > 1 ||
+		    heif_image_handle_has_depth_image(handle);
+#if LIBHEIF_NUMERIC_VERSION >= 0x010b0000	/* phones: how much brighter it can get, and more */
+	img->more |= heif_image_handle_get_number_of_auxiliary_images(handle,
+								      LIBHEIF_AUX_IMAGE_FILTER_OMIT_ALPHA) > 0;
+#endif
 	heif_image_release(image);
 	heif_image_handle_release(handle);
 	heif_context_free(context);
@@ -168,7 +178,16 @@ bool heif_write(struct image *img, struct output *out)
 				((uint16_t *)to)[c] >>= 16 - bits;
 		}
 	}
-	if (img->icc.size)
+	if (img->transfer) {	/* as it was */
+		struct heif_color_profile_nclx *n = heif_nclx_color_profile_alloc();
+
+		n->color_primaries = img->primaries;
+		n->transfer_characteristics = img->transfer;
+		n->matrix_coefficients = heif_matrix_coefficients_ITU_R_BT_601_6;
+		n->full_range_flag = 1;
+		check(heif_image_set_nclx_color_profile(image, n));
+		heif_nclx_color_profile_free(n);
+	} else if (img->icc.size)
 		check(heif_image_set_raw_color_profile(image, "prof", img->icc.data, img->icc.size));
 	heif_encoder_set_lossy_quality(encoder, 95);
 	heif_encoder_set_parameter_string(encoder, "chroma", "444");

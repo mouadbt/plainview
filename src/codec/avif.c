@@ -51,6 +51,13 @@ static bool avif_step(void *state, struct image *img)
 		m->icc = color_of(image);
 	m->started = true;
 	img->icc = m->icc;
+	if (!image->icc.size && image->colorPrimaries > AVIF_COLOR_PRIMARIES_UNKNOWN &&
+	    image->colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED &&
+	    image->transferCharacteristics > AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN &&
+	    image->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED) {
+		img->primaries = image->colorPrimaries;
+		img->transfer = image->transferCharacteristics;
+	}
 
 	/* first turned (the other way round), then mirrored */
 	if (image->transformFlags & AVIF_TRANSFORM_IROT)
@@ -117,7 +124,10 @@ bool avif_write(struct image *img, struct output *out)
 		fail(FAIL_BROKEN, "not enough memory");
 	image->yuvRange = AVIF_RANGE_FULL;
 	image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
-	if (img->icc.size) {
+	if (img->transfer) {	/* as it was; bright screens (HDR) need exactly that */
+		image->colorPrimaries = img->primaries;
+		image->transferCharacteristics = img->transfer;
+	} else if (img->icc.size) {
 		(void)!avifImageSetProfileICC(image, img->icc.data, img->icc.size);
 	} else {
 		image->colorPrimaries = AVIF_COLOR_PRIMARIES_BT709;

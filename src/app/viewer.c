@@ -39,14 +39,17 @@ static gboolean clear_note(gpointer data)
 void viewer_say(struct viewer *v, const char *icon, const char *format, ...)
 {
 	va_list args;
+	char *text;
 
 	if (v->note_timer)
 		g_source_remove(v->note_timer);
 	g_free(v->note);
 	g_free(v->last_note);
 	va_start(args, format);
-	v->note = g_strdup_vprintf(format, args);
+	text = g_strdup_vprintf(format, args);
 	va_end(args);
+	v->note = g_utf8_make_valid(text, -1);
+	g_free(text);
 	v->last_note = g_strdup(v->note);	/* drawn while it leaves */
 	v->note_icon = icon;
 	v->note_timer = g_timeout_add(3000, clear_note, v);
@@ -216,8 +219,9 @@ void viewer_saved(struct viewer *v, unsigned index, GArray *steps, bool replaced
 	if (error) {
 		if (e && e->saved && same_steps(e->saved, steps))
 			g_clear_pointer(&e->saved, g_array_unref);
-		g_printerr("Not saved: %s\n", error);
+		complain("not saved: %s", error);
 		viewer_say(v, "error", "Not saved: %.80s", error);
+		v->closing = v->ended;	/* stay: there is something to decide */
 	} else if (replaced) {
 		viewer_say(v, "check_circle", "Original replaced. The old one is in the trash");
 		/* what is on the disk now is the new starting point */
@@ -225,7 +229,7 @@ void viewer_saved(struct viewer *v, unsigned index, GArray *steps, bool replaced
 		for (int i = 0; i < 3; i++)
 			if (v->near[i] && v->near[i]->index == index)
 				g_clear_pointer(&v->near[i], picture_unref);
-		if (index == v->index && !v->closing)
+		if (index == v->index)
 			viewer_go(v, index);
 	} else {
 		char *name = g_filename_display_basename(path);
@@ -266,7 +270,7 @@ static void show(struct viewer *v, struct picture *p)
 /* picture.c: its pixels are there, or never will be. */
 void viewer_picture_done(struct viewer *v, struct picture *p)
 {
-	if (p == v->near[0] && !v->closing)
+	if (p == v->near[0])
 		show(v, p);
 }
 
@@ -432,13 +436,30 @@ void viewer_close(struct viewer *v)
 		return;
 	}
 	v->closing = true;
-	gtk_widget_hide(v->window);
-	for (int i = 0; i < 3; i++)
-		g_clear_pointer(&v->near[i], picture_unref);
-	g_clear_pointer(&v->pic, picture_unref);
-	screen_forget(v);
-	malloc_trim(0);		/* we may have to stay for the clipboard */
+	if (v->saving)
+		viewer_say(v, "save", "Still saving…");
 	viewer_maybe_quit(v);
+}
+
+/*
+ * The window stays until everything is saved: if that fails, there has to be
+ * somebody to tell. What was copied lives in here, that keeps us without a window.
+ */
+void viewer_maybe_quit(struct viewer *v)
+{
+	if (!v->closing || v->jobs)
+		return;
+	if (!v->gone) {
+		v->gone = true;
+		gtk_widget_hide(v->window);
+		for (int i = 0; i < 3; i++)
+			g_clear_pointer(&v->near[i], picture_unref);
+		g_clear_pointer(&v->pic, picture_unref);
+		screen_forget(v);
+		malloc_trim(0);
+	}
+	if (!v->clip || v->ended)
+		gtk_main_quit();
 }
 
 /* Does it make sense now? The list shows the others faded. */
@@ -476,6 +497,8 @@ void viewer_run(struct viewer *v, enum command command)
 {
 	GdkWindow *window = gtk_widget_get_window(v->window);
 
+	if (v->closing && command != CLOSE)	/* only waiting for the last file */
+		return;
 	if (command != HELP && v->help)
 		viewer_help(v, false);
 	switch (command) {

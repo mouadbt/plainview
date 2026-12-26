@@ -3,7 +3,9 @@
 """The whole program, with real mouse and key events, on a screen nobody sees."""
 import hashlib
 import os
+import random
 import shutil
+import signal
 import struct
 import sys
 import time
@@ -133,7 +135,8 @@ check("a warning first", app.process.poll() is None and app.state()[1])
 app.key("z", drive.CTRL)
 app.key("q", wait=.5)
 check("then it closes", app.process.poll() == 0, app.process.poll())
-check("without a word", app.stderr() in ("", "Can't open c.gif: " + app.stderr()[18:]), app.stderr())
+check("without another word", all(line.startswith("plainview: can't open c.gif: ") for line in app.stderr().splitlines()),
+      app.stderr())
 app.close()
 
 # what another program gets from the clipboard, also after the window is closed
@@ -173,6 +176,124 @@ app.key("d")
 with open(conf) as f:
     check("a file with a mistake is not overwritten", f.read().startswith("oops"))
 app.close()
+
+# --- when things go wrong in the middle of it ---
+bad_disk = lambda **how: {"LD_PRELOAD": drive.BUILD + "/slow.so", **{k: str(v) for k, v in how.items()}}
+odd = photos + "/odd"
+os.makedirs(odd)
+noise = random.Random(1)
+png(f"{odd}/one.png", 100, 100, lambda x, y: noise.randbytes(3))     # 30 KB, whatever packs it
+one = digest(f"{odd}/one.png")
+there = lambda: sorted(os.listdir(odd))
+
+app = drive.App(screen, f"{odd}/one.png", env=bad_disk(SLOW_WRITE=60))
+app.key("r")
+app.key("s", drive.CTRL, wait=.5)
+check("still writing, and nobody sees half a file", "one-edited.png" not in there() and len(there()) == 2, there())
+app.process.send_signal(signal.SIGHUP)
+wait_for("the end", lambda: app.process.poll() == 0)
+check("a signal waits for the file", there() == ["one-edited.png", "one.png"], there())
+check("and all of it is there", client.view(f"{odd}/one-edited.png").flags == client.WHOLE | client.OPAQUE)
+app.close()
+
+app = drive.App(screen, f"{odd}/one.png", env=bad_disk(SLOW_WRITE=500, DISK_FULL=1))
+app.key("r")
+app.key("s", drive.CTRL, wait=.2)
+app.key("q", wait=.1)
+check("the window waits for the file", app.state()[1])
+wait_for("a message", lambda: "not saved" in app.stderr())
+check("and stays if it fails", app.process.poll() is None and app.state()[1] and app.title() == "one.png *")
+check("nothing is left of it", there() == ["one-edited.png", "one.png"], there())
+app.key("z", drive.CTRL)
+app.key("q")
+wait_for("the end", lambda: app.process.poll() == 0)
+app.close()
+
+app = drive.App(screen, f"{odd}/one.png", env=bad_disk(OLD_DISK=1))
+app.key("r")
+app.key("s", drive.CTRL)
+wait_for("a copy on an old disk", lambda: "one-edited-2.png" in there())
+app.close()
+check("complete, too", digest(f"{odd}/one-edited-2.png") == digest(f"{odd}/one-edited.png") and len(there()) == 3)
+
+
+
+def replace(app, shape):
+    app.key("c", wait=.5)
+    app.key(shape, wait=.4)
+    app.key("Return", wait=.3)
+    app.key("r")
+
+
+app = drive.App(screen, f"{odd}/one.png", env=bad_disk(SLOW_SYNC=1000))
+replace(app, "4")
+time.sleep(.5)
+png(f"{odd}/one.png", 30, 30, lambda x, y: (1, 2, 3))
+wait_for("a message", lambda: "changed by another" in app.stderr())
+check("changed while we wrote: not replaced", client.view(f"{odd}/one.png").width == 30 and len(there()) == 3)
+app.close()
+
+png(f"{odd}/two.png", 100, 60, lambda x, y: (x, y, 0))
+two = digest(f"{odd}/two.png")
+app = drive.App(screen, f"{odd}/two.png", env=bad_disk(SLOW_NAME=1200))
+replace(app, "3")
+wait_for("the original in the trash", lambda: os.path.exists(home + "/data/Trash/files/two.png"))
+app.process.send_signal(signal.SIGTERM)
+wait_for("the end", lambda: app.process.poll() == 0)
+check("the new one got its name", client.view(f"{odd}/two.png").width == 60 and
+      digest(home + "/data/Trash/files/two.png") == two and len(there()) == 4, there())
+app.close()
+
+for name in "\u00e4" * 125 + ".png", "x" * 251 + ".png":
+    shutil.copy(f"{odd}/two.png", f"{odd}/{name}")
+    app = drive.App(screen, f"{odd}/{name}")
+    app.key("r")
+    app.key("s", drive.CTRL)
+    wait_for("a copy of a very long name", lambda: any(n[:9] == name[:9] and "-edited" in n for n in there()))
+    app.close()
+
+shutil.copy(f"{odd}/two.png", f"{odd}/not a.jpg")
+app = drive.App(screen, f"{odd}/not a.jpg")
+replace(app, "4")
+time.sleep(.5)
+check("a PNG is not replaced by a JPEG", digest(f"{odd}/not a.jpg") == digest(f"{odd}/two.png"))
+app.close()
+
+# --- a reader that a bad image has taken over ---
+os.makedirs(home + "/liar")
+shutil.copy(drive.BUILD + "/plainview", home + "/liar")
+shutil.copy(drive.HERE + "/liar.py", home + "/liar/plainview-codec")
+os.chmod(home + "/liar/plainview-codec", 0o755)
+for lie in ("a file as memory", "wrong size", "too many answers", "talk to the terminal",
+            "files without a message", "take memory away", "never answer"):
+    app = drive.App(screen, f"{odd}/two.png", env={"LIE": lie}, program=home + "/liar/plainview")
+    if lie == "take memory away":
+        for _ in range(3):
+            app.key("c", drive.CTRL, wait=.3)
+            app.do("paste", home + "/lie.png")
+        app.key("r")
+        app.key("s", drive.CTRL, wait=.3)
+        check("no file from it", not os.path.exists(f"{odd}/two-edited.png"))
+    elif lie == "a file as memory":
+        os.truncate(f"{odd}/two.png", 0)
+        app.shot(home + "/lie.png")
+        shutil.copy(home + "/data/Trash/files/two.png", f"{odd}/two.png")
+    elif lie == "never answer":
+        app.key("r")
+        app.key("s", drive.CTRL, wait=.2)
+        app.process.send_signal(signal.SIGTERM)
+        time.sleep(.2)
+        check("it waits for the file", app.process.poll() is None)
+        app.process.send_signal(signal.SIGTERM)
+        wait_for("but not twice", lambda: app.process.poll() is not None)
+        app.close()
+        continue
+    app.shot(home + "/lie.png")
+    check("not impressed by: " + lie, app.process.poll() is None, app.stderr())
+    check("no commands for the terminal", not any(c < " " and c != "\n" or "\x7f" <= c < "\xa0" for c in app.stderr()))
+    handles = [os.readlink(f"/proc/{app.process.pid}/fd/{n}") for n in os.listdir(f"/proc/{app.process.pid}/fd")]
+    check("no files left open", sum(h.endswith("two.png") for h in handles) <= 1, lie, handles)
+    app.close()
 
 # a file that somebody else changed, and a folder we may not write to
 app = drive.App(screen, f"{photos}/b 10.png")

@@ -69,7 +69,7 @@ static void picture_fail(struct picture *p, const char *why)
 	p->state = FAILED;
 	p->error = g_strdup_printf(strstr(why, "needs ImageMagick") ?
 				   "Can't open %s: it needs ImageMagick" : "Can't open %s", base);
-	g_printerr("Can't open %s: %s\n", base, why);
+	complain("can't open %s: %s", base, why);
 	g_free(base);
 	g_free(name);
 	viewer_picture_done(p->v, p);

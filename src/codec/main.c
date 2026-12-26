@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../formats.h"
 #include "codec.h"
 
 static void send_reply(struct reply *reply, int fd)
@@ -113,15 +114,22 @@ static bool is_svg(const struct input *in)
 
 static void read_image(const struct input *in, struct image *img, struct movie *movie)
 {
-	static reader *const readers[] = {
-		jpeg_read, png_read, gif_read, webp_read, avif_read, heif_read, jxl_read,
-		tiff_read, bmp_read, ico_read, pnm_read, qoi_read, farbfeld_read, zip_read,
-		tga_read,	/* last: it has no mark to know it by */
+	static const struct {
+		reader *read;
+		const char *kind;	/* for those that can be saved: the name in formats.h */
+	} readers[] = {
+		{ jpeg_read, "jpeg" }, { png_read, "png" }, { gif_read, "" }, { webp_read, "webp" },
+		{ avif_read, "avif" }, { heif_read, "heic" }, { jxl_read, "jxl" }, { tiff_read, "tiff" },
+		{ bmp_read, "bmp" }, { ico_read, "" }, { pnm_read, "" }, { qoi_read, "" },
+		{ farbfeld_read, "" }, { zip_read, "" },
+		{ tga_read, "" },	/* last: it has no mark to know it by */
 	};
+	const struct format *named = format_of(in->ext);
 
 	for (size_t i = 0; i < sizeof(readers) / sizeof(*readers); i++) {
-		if (!readers[i](in, img, movie))
+		if (!readers[i].read(in, img, movie))
 			continue;
+		img->other = named && named->save && strcmp(named->save, readers[i].kind);
 		if (img->exif.size && !img->upright)
 			img->turn = turn_from_exif(exif_orientation(img->exif));
 		return;
@@ -163,7 +171,8 @@ static void view(const struct input *in, bool magick)
 	if ((uint64_t)img.w * img.h == (uint64_t)img.full_w * img.full_h)
 		flags |= IS_WHOLE;
 	flags |= (img.opaque ? IS_OPAQUE : 0) | (img.more ? HAS_MORE : 0) |
-		 (img.damaged ? IS_DAMAGED : 0) | (movie.next ? IS_ANIMATED : 0);
+		 (img.damaged ? IS_DAMAGED : 0) | (img.other ? IS_OTHER : 0) |
+		 (movie.next ? IS_ANIMATED : 0);
 	send_pixels(&img, flags, movie.delay);
 
 	while (movie.next) {
@@ -203,10 +212,11 @@ static void save(const struct input *in, const char *format, struct edit edit, b
 	static const struct {
 		const char *name;
 		writer *write;
+		bool gray;	/* can store gray, with a profile for gray */
 	} writers[] = {
-		{ "jpeg", jpeg_write }, { "png", png_write }, { "webp", webp_write },
-		{ "avif", avif_write }, { "heic", heif_write }, { "tiff", tiff_write },
-		{ "bmp", bmp_write }, { "jxl", jxl_write },
+		{ "jpeg", jpeg_write, true }, { "png", png_write, true }, { "tiff", tiff_write, true },
+		{ "jxl", jxl_write, true }, { "webp", webp_write }, { "avif", avif_write },
+		{ "heic", heif_write }, { "bmp", bmp_write },
 	};
 	bool copy = !strcmp(format, "copy");
 	struct image img = { 0 };
@@ -247,13 +257,11 @@ static void save(const struct input *in, const char *format, struct edit edit, b
 		send_file(&out);
 		return;
 	}
-	if (!color_fits_rgb(img.icc)) {
-		image_to_8_bits(&img);
-		color_to_srgb(&img);
-	}
 	for (size_t i = 0; i < sizeof(writers) / sizeof(*writers); i++) {
 		if (strcmp(format, writers[i].name))
 			continue;
+		if (!color_fits(img.icc, false) && !(writers[i].gray && image_is_gray(&img)))
+			color_to_srgb(&img);
 		if (!writers[i].write(&img, &out))
 			break;
 		send_file(&out);

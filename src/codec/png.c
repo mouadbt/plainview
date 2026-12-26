@@ -342,7 +342,6 @@ static void write_png(struct image *img, struct output *out, bool fast)
 	png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, on_error, on_warning);
 	png_infop info = png ? png_create_info_struct(png) : NULL;
 	bool gray = image_is_gray(img);
-	size_t step = img->depth / 2, part = img->depth / 8;
 	uint8_t *line = mem(img->w, 8);
 	int type;
 
@@ -368,17 +367,7 @@ static void write_png(struct image *img, struct output *out, bool fast)
 	if (img->depth == 16 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
 		png_set_swap(png);
 	for (uint32_t y = 0; y < img->h; y++) {
-		const uint8_t *p = img->px + (size_t)y * img->w * step;
-		uint8_t *q = line;
-
-		for (uint32_t x = 0; x < img->w; x++, p += step) {
-			memcpy(q, p, gray ? part : 3 * part);
-			q += gray ? part : 3 * part;
-			if (!img->opaque) {
-				memcpy(q, p + 3 * part, part);
-				q += part;
-			}
-		}
+		image_row(img, y, gray, line);
 		png_write_row(png, line);
 	}
 	png_write_end(png, info);

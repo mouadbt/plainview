@@ -92,8 +92,11 @@ struct viewer {
 	bool info, button;		/* the strip; its "? Commands" */
 	bool info_on_start;
 	bool help, ask;			/* the lists: commands; how to save a crop */
-	bool warned, closing, clip;
-	int jobs;			/* files being written */
+	bool warned, clip;		/* clip: another program can still ask for what we copied */
+	bool closing, gone;		/* the window goes when nothing is left to do; it went */
+	bool ended;			/* by a signal: don't stay for anything but files */
+	int jobs, saving, writing;	/* all; those that make a file; those that are on the disk now */
+	guint signals[3];
 
 	char *note, *last_note;		/* a message, and the one that leaves */
 	const char *note_icon;

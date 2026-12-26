@@ -2,9 +2,10 @@
 /*
  * Writing files, without ever losing one.
  *
- * A copy gets a name that didn't exist: the system itself refuses to open it
- * otherwise. An original is only replaced when the new file is complete on the
- * disk, and it goes to the trash; without a trash nothing is replaced.
+ * A new file is written under a hidden name first. Only when all of it is on
+ * the disk does it get its real name, and only if nothing else has that name:
+ * there is never half a file, whatever ends us in between. An original that is
+ * replaced goes to the trash; without a trash nothing is replaced.
  *
  * These can take a while on slow disks and run in a thread of their own.
  */
@@ -12,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gio.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -71,6 +73,53 @@ static void sync_folder(const char *folder)
 	}
 }
 
+/* All of the new file, under a hidden name. Its path; NULL: see errno. */
+static char *write_hidden(const char *folder, mode_t mode, int data, uint64_t size)
+{
+	char *path = g_build_filename(folder, ".plainview-XXXXXX", NULL);
+	int fd = g_mkstemp_full(path, O_WRONLY | O_CLOEXEC, mode), failed = 0;
+
+	if (fd < 0 || !fill(fd, data, size))
+		failed = errno;
+	if (fd >= 0 && close(fd) && !failed)
+		failed = errno;
+	if (!failed)
+		return path;
+	if (fd >= 0)
+		unlink(path);
+	g_free(path);
+	errno = failed;
+	return NULL;
+}
+
+/* Its real name, if nothing has that name yet. 0, or what went wrong. */
+static int give_name(const char *hidden, const char *path)
+{
+	int fd, failed;
+
+	if (!renameat2(AT_FDCWD, hidden, AT_FDCWD, path, RENAME_NOREPLACE))
+		return 0;
+	if (errno != EINVAL && errno != ENOSYS)
+		return errno;
+	/* some network disks don't know that one */
+	if (!link(hidden, path)) {
+		unlink(hidden);
+		return 0;
+	}
+	if (errno == EEXIST)
+		return errno;
+	/* nor that one: take the name with an empty file, and put ours over it */
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return errno;
+	close(fd);
+	if (!rename(hidden, path))
+		return 0;
+	failed = errno;
+	unlink(path);
+	return failed;
+}
+
 /* photo.jpg, photo-edited.jpg and photo-edited-2.jpg are all "photo" */
 static char *stem_of(const char *name)
 {
@@ -91,35 +140,26 @@ static char *stem_of(const char *name)
 static char *write_new(const char *folder, const char *stem, const char *suffix, mode_t mode,
 		       int data, uint64_t size, GError **error)
 {
-	for (unsigned n = 1; n < 100000; n++) {
-		char *path = n == 1 ? g_strdup_printf("%s/%s-edited.%s", folder, stem, suffix) :
-				      g_strdup_printf("%s/%s-edited-%u.%s", folder, stem, n, suffix);
-		int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-		int failed = 0;
+	char *hidden = write_hidden(folder, mode, data, size), *path = NULL;
+	int failed = hidden ? EEXIST : errno;
 
-		if (fd < 0 && errno == EEXIST) {
-			g_free(path);
-			continue;
-		}
-		if (fd < 0)
-			failed = errno;
-		else if (!fill(fd, data, size))
-			failed = errno;
-		if (fd >= 0 && close(fd) && !failed)
-			failed = errno;
-		if (!failed) {
-			sync_folder(folder);
-			return path;
-		}
-		if (fd >= 0)
-			unlink(path);	/* our own, half written: the disk is full */
+	for (unsigned n = 1; hidden && failed == EEXIST && n < 100000; n++) {
 		g_free(path);
-		set_error(error, "%s", g_strerror(failed));
-		errno = failed;
-		return NULL;
+		path = n == 1 ? g_strdup_printf("%s/%s-edited.%s", folder, stem, suffix) :
+				g_strdup_printf("%s/%s-edited-%u.%s", folder, stem, n, suffix);
+		failed = give_name(hidden, path);
 	}
-	set_error(error, "too many copies");
-	return NULL;
+	if (failed) {
+		if (hidden)
+			unlink(hidden);
+		g_clear_pointer(&path, g_free);
+		set_error(error, "%s", g_strerror(failed));
+	} else {
+		sync_folder(folder);
+	}
+	g_free(hidden);
+	errno = failed;
+	return path;
 }
 
 /* Next to the original, or in Pictures if we may not write there. The new path. */
@@ -131,7 +171,14 @@ char *file_save_copy(const struct target *t, int data, uint64_t size, GError **e
 	const char *dot = strrchr(t->name, '.');
 	const char *suffix = t->suffix ? t->suffix : dot ? dot + 1 : "png";
 	const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
+	const size_t rest = strlen("-edited-99999.") + strlen(suffix);
+	size_t length = strlen(stem);
 	bool elsewhere = true;
+
+	/* the longest names have no room for ours; don't cut a letter in half */
+	while (length > 1 && (length + rest > NAME_MAX || ((unsigned char)stem[length] & 0xc0) == 0x80))
+		length--;
+	stem[length] = 0;
 
 	if (t->path) {
 		folder = g_path_get_dirname(t->path);
@@ -148,68 +195,61 @@ char *file_save_copy(const struct target *t, int data, uint64_t size, GError **e
 	return path;
 }
 
+/* 0 if the original is in the trash now. */
+static int trash_original(const char *path, const struct stat *stamp, GError **error)
+{
+	GFile *file;
+	struct stat now;
+	bool gone;
+
+	if (stat(path, &now)) {
+		set_error(error, "%s", g_strerror(errno));
+		return -1;
+	}
+	if (!same_file(&now, stamp)) {
+		set_error(error, "the file was changed by another program");
+		return -1;
+	}
+	file = g_file_new_for_path(path);
+	gone = g_file_trash(file, NULL, NULL);
+	g_object_unref(file);
+	if (!gone)
+		set_error(error, "no trash on this disk. Save as copy instead");
+	return gone ? 0 : -1;
+}
+
 /* In the place of the original, which goes to the trash. */
 char *file_replace(const struct target *t, int data, uint64_t size, GError **error)
 {
-	char *path = realpath(t->path, NULL), *folder, *new;
-	GFile *original;
-	struct stat now;
-	int fd;
+	char *path = realpath(t->path, NULL), *folder, *hidden, *name, *done = NULL;
 
-	if (!path || stat(path, &now)) {
+	if (!path) {
 		set_error(error, "%s", g_strerror(errno));
-		free(path);
-		return NULL;
-	}
-	if (!same_file(&now, &t->stamp)) {
-		set_error(error, "the file was changed by another program");
-		free(path);
 		return NULL;
 	}
 	folder = g_path_get_dirname(path);
-	new = g_build_filename(folder, ".plainview-XXXXXX", NULL);
-	fd = g_mkstemp_full(new, O_WRONLY | O_CLOEXEC, 0600);
-	if (fd < 0) {
+	hidden = write_hidden(folder, 0600, data, size);
+	if (!hidden) {
 		set_error(error, "%s", g_strerror(errno));
 		goto out;
 	}
-	if (!fill(fd, data, size)) {
-		set_error(error, "%s", g_strerror(errno));
-		close(fd);
-		goto drop;
-	}
-	if (fchmod(fd, now.st_mode & 0777))
+	if (chmod(hidden, t->stamp.st_mode & 0777))
 		errno = 0;	/* a disk without permissions */
-	if (close(fd)) {
-		set_error(error, "%s", g_strerror(errno));
-		goto drop;
-	}
 
-	/* the new one is safe; only now touch the original */
-	original = g_file_new_for_path(path);
-	if (!g_file_trash(original, NULL, NULL)) {
-		g_object_unref(original);
-		set_error(error, "no trash on this disk. Save as copy instead");
-		goto drop;
+	/* the new one is safe; only now look at the original again, and touch it */
+	if (trash_original(path, &t->stamp, error)) {
+		unlink(hidden);
+	} else if (give_name(hidden, path)) {	/* very unlikely; both still exist, say where */
+		name = g_path_get_basename(hidden);
+		set_error(error, "the original is in the trash, the new one is %s next to it", name);
+		g_free(name);
+	} else {
+		sync_folder(folder);
+		done = g_strdup(path);
 	}
-	g_object_unref(original);
-	if (renameat2(AT_FDCWD, new, AT_FDCWD, path, RENAME_NOREPLACE) &&
-	    ((errno != EINVAL && errno != ENOSYS) || rename(new, path))) {
-		/* very unlikely; both files still exist, say where */
-		set_error(error, "the original is in the trash, the new one is %s", new);
-		goto out;
-	}
-	sync_folder(folder);
-	g_free(new);
-	g_free(folder);
-	new = g_strdup(path);
-	free(path);
-	return new;
-drop:
-	unlink(new);
 out:
-	g_free(new);
+	g_free(hidden);
 	g_free(folder);
 	free(path);
-	return NULL;
+	return done;
 }

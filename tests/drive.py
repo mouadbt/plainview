@@ -37,7 +37,7 @@ class Screen:
 
 
 class App:
-    def __init__(self, screen, *files, env={}, wait=.6):
+    def __init__(self, screen, *files, env={}, wait=.6, program=None):
         theirs, self.to = os.pipe()
         ours, back = os.pipe()
 
@@ -47,7 +47,7 @@ class App:
             os.dup2(b, 4)
 
         self.errors = tempfile.TemporaryFile()
-        self.process = subprocess.Popen([os.path.join(BUILD, 'plainview'), *files],
+        self.process = subprocess.Popen([program or os.path.join(BUILD, 'plainview'), *files],
                                         env=dict(screen.env, **env), preexec_fn=pipes,
                                         close_fds=False, stderr=self.errors)
         os.close(theirs)

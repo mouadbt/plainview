@@ -39,12 +39,36 @@ static bool changes_nothing(cmsHPROFILE profile, cmsHPROFILE srgb)
 	return same;
 }
 
-/* 8 bits only; opaque ones may be native already. */
+/* A profile with one curve for gray: look every value up. */
+static cmsHTRANSFORM gray_to_srgb(struct image *img, cmsHPROFILE profile, cmsHPROFILE srgb)
+{
+	cmsHTRANSFORM t = cmsCreateTransform(profile, TYPE_GRAY_16, srgb, TYPE_RGB_16,
+					     INTENT_PERCEPTUAL, cmsFLAGS_NOOPTIMIZE);
+	const size_t n = (size_t)1 << img->depth, values = (size_t)img->w * img->h * 4;
+	uint16_t *in = mem(n, 2), *rgb = mem(n, 3 * 2), *deep = (uint16_t *)img->px;
+
+	if (!t)
+		return NULL;
+	for (size_t i = 0; i < n; i++)
+		in[i] = i * (65535 / (n - 1));
+	cmsDoTransform(t, in, rgb, n);
+	for (size_t i = 0; i < values; i++) {
+		if (i % 4 == 3)
+			continue;
+		if (img->depth == 8)
+			img->px[i] = (rgb[3 * img->px[i]] * 255u + 32895) >> 16;
+		else
+			deep[i] = rgb[3 * deep[i]];
+	}
+	return t;
+}
+
+/* Opaque ones may be native already. */
 void color_to_srgb(struct image *img)
 {
 	cmsHPROFILE profile, srgb;
 	cmsHTRANSFORM t = NULL;
-	unsigned format = img->native ? NATIVE : TYPE_RGBA_8;
+	unsigned format = img->native ? NATIVE : img->depth == 8 ? TYPE_RGBA_8 : TYPE_RGBA_16;
 
 	if (!img->icc.size)
 		return;
@@ -59,28 +83,12 @@ void color_to_srgb(struct image *img)
 		t = cmsCreateTransform(profile, format, srgb, format, INTENT_PERCEPTUAL,
 				       cmsFLAGS_COPY_ALPHA);
 		for (uint32_t y = 0; t && y < img->h; y++) {
-			uint8_t *row = img->px + (size_t)y * img->w * 4;
+			uint8_t *row = img->px + (size_t)y * (img->size / img->h);
 
 			cmsDoTransform(t, row, row, img->w);
 		}
 	} else if (cmsGetColorSpace(profile) == cmsSigGrayData && !img->native) {
-		uint8_t table[256], in[256];
-
-		for (int i = 0; i < 256; i++)
-			in[i] = i;
-		t = cmsCreateTransform(profile, TYPE_GRAY_8, srgb, TYPE_GRAY_8, INTENT_PERCEPTUAL, 0);
-		if (!t)	/* sRGB has no gray of its own: go through RGB */
-			t = cmsCreateTransform(profile, TYPE_GRAY_8, srgb, TYPE_RGB_8_PLANAR,
-					       INTENT_PERCEPTUAL, 0);
-		if (t) {
-			uint8_t rgb[3 * 256];
-
-			cmsDoTransform(t, in, rgb, 256);
-			memcpy(table, rgb, 256);
-			for (size_t i = 0; i < img->size; i += 4)
-				for (int c = 0; c < 3; c++)
-					img->px[i + c] = table[img->px[i + c]];
-		}
+		t = gray_to_srgb(img, profile, srgb);
 	}
 	if (t)
 		cmsDeleteTransform(t);
@@ -88,8 +96,8 @@ void color_to_srgb(struct image *img)
 	cmsCloseProfile(profile);
 }
 
-/* Can the profile be written next to RGB pixels? */
-bool color_fits_rgb(struct blob icc)
+/* Can the profile be written next to such pixels? */
+bool color_fits(struct blob icc, bool gray)
 {
 	cmsHPROFILE profile;
 	bool fits;
@@ -98,7 +106,7 @@ bool color_fits_rgb(struct blob icc)
 		return true;
 	cmsSetLogErrorHandler(quiet);
 	profile = cmsOpenProfileFromMem(icc.data, icc.size);
-	fits = profile && cmsGetColorSpace(profile) == cmsSigRgbData;
+	fits = profile && cmsGetColorSpace(profile) == (gray ? cmsSigGrayData : cmsSigRgbData);
 	if (profile)
 		cmsCloseProfile(profile);
 	return fits;

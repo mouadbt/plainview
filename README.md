@@ -63,14 +63,16 @@ Nemo can send exactly what it shows. It wants to be told once; add `plainview`
 ## Your images are safe
 
 - **Originals are never written to.** `Ctrl+S` makes a new file, `photo-edited.jpg`,
-  and never takes a name that exists.
+  and never takes a name that exists. It gets that name when all of it is on the
+  disk, so there is never half a file.
 - **Replace original**, only offered after a crop: the new file is written,
-  opened again and checked first. Then the original goes to the trash. No trash on
-  that disk, a file that changed meanwhile, or one with more pages: refused.
+  opened again and checked first. Then the original goes to the trash. Refused if
+  something could get lost: no trash on that disk, a file that changed meanwhile, is
+  damaged, has more in it than you see (pages, a video), or another format than its name.
 - **Nothing is lost on the way.** Edits are done on the file itself, not on what
   the screen shows: all pixels, 16 bits, the color profile, the photo details. JPEGs
-  are turned without compressing them again; crops too, if they start on a multiple
-  of 8 or 16 pixels.
+  are not even compressed again if their size and the start of the crop are multiples
+  of 8 or 16 pixels, as in most photos; otherwise once more, at quality 95.
 - **What you cut off is gone.** The small preview that cameras hide in a photo is
   not copied to the new file. The place where it was taken is: remove that yourself
   before you share a photo.
@@ -99,7 +101,7 @@ the window class `plainview` the same rule as your terminal.
 
 ## Limits
 
-- SVG and animations are view only.
+- SVG and animations are view only. HDR photos are shown without their extra brightness.
 - HEIC, AVIF and JPEG XL are saved in the same format if the library can write it,
   else as PNG. TIFF keeps only the basic photo details. Captions and ratings (XMP,
   IPTC) are not copied.

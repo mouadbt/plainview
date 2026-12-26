@@ -113,18 +113,22 @@ uninstall:
 
 CHECKED = $(MAKE) --no-print-directory B=build-check HARDEN= HARDEN_LD= CPPFLAGS=-DNO_BOX \
 	CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
-export ASAN_OPTIONS = detect_leaks=0
+export ASAN_OPTIONS = detect_leaks=0:verify_asan_link_order=0
 
 $(B)/drive.so: tests/drive.c
 	@mkdir -p $(@D)
 	$(CC) $(ALL) -shared -fPIC $(APP_CFLAGS) -o $@ $< $(APP_LDLIBS)
+
+$(B)/slow.so: tests/slow.c
+	@mkdir -p $(@D)
+	$(CC) -O2 -Wall -Wextra -shared -fPIC -o $@ $< -ldl
 
 $(B)/escape: tests/escape.c src/codec/box.c src/codec/codec.h
 	@mkdir -p $(@D)
 	$(CC) $(ALL) -pie -o $@ tests/escape.c src/codec/box.c
 
 checked:
-	+$(CHECKED) all build-check/drive.so
+	+$(CHECKED) all build-check/drive.so build-check/slow.so
 
 check: check-box check-reader check-reader-checked check-window check-window-checked
 
@@ -137,7 +141,7 @@ check-reader: all
 check-reader-checked: checked
 	@CODEC=build-check/plainview-codec python3 -B tests/reader.py
 
-check-window: all $(B)/drive.so
+check-window: all $(B)/drive.so $(B)/slow.so
 	@if command -v broadwayd >/dev/null; then python3 -B tests/window.py 97; \
 	 else echo "window: skipped, needs broadwayd (comes with GTK 3)"; fi
 
@@ -149,7 +153,7 @@ fuzz:
 	@mkdir -p build-check/found
 	clang -std=gnu11 -g -O1 -DNO_BOX -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
 		$(CODEC_CFLAGS) -o build-check/fuzz tests/fuzz.c \
-		$(patsubst %,src/codec/%.c,image color exif gif png small) $(CODEC_LDLIBS)
+		$(patsubst %,src/codec/%.c,image color exif gif png small tiff) $(CODEC_LDLIBS)
 	build-check/fuzz -max_total_time=$(SECONDS) -max_len=20000 -artifact_prefix=build-check/ build-check/found
 
 clean:

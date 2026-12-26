@@ -162,7 +162,7 @@ static void lock_files(enum box kind)
 /* all a reader needs: its memory, its threads, and the two files it has */
 static const int allowed[] = {
 	__NR_read, __NR_write, __NR_readv, __NR_writev, __NR_pread64, __NR_pwrite64, __NR_close,
-	__NR_dup, __NR_fcntl, __NR_fstat, __NR_ftruncate, __NR_memfd_create,
+	__NR_dup, __NR_fstat, __NR_ftruncate, __NR_memfd_create,
 	__NR_sendmsg, __NR_recvmsg, __NR_sendto, __NR_recvfrom,
 	__NR_munmap, __NR_mremap, __NR_madvise, __NR_brk, __NR_msync, __NR_mincore,
 	__NR_futex, __NR_set_robust_list, __NR_get_robust_list, __NR_set_tid_address,
@@ -193,7 +193,7 @@ static const int allowed[] = {
 	__NR_futex_time64, __NR_clock_gettime64, __NR_clock_nanosleep_time64, __NR_ppoll_time64,
 #endif
 #ifdef __NR_mmap2
-	__NR_fstat64, __NR_ftruncate64, __NR__llseek, __NR_ugetrlimit, __NR_fcntl64,
+	__NR_fstat64, __NR_ftruncate64, __NR__llseek, __NR_ugetrlimit,
 	__NR_getuid32, __NR_geteuid32, __NR_getgid32, __NR_getegid32,
 #else
 	__NR_lseek, __NR_getrlimit,
@@ -207,6 +207,11 @@ static const int allowed[] = {
 #ifdef __NR_arch_prctl
 	__NR_arch_prctl,
 #endif
+};
+
+/* of fcntl: not the ones that make the kernel send signals to other programs */
+static const int allowed_fcntl[] = {
+	F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL, F_SETFL, F_ADD_SEALS, F_GET_SEALS,
 };
 
 /* and to find and read fonts; Landlock says which files */
@@ -227,7 +232,8 @@ static const int allowed_fonts[] = {
 static const int refused[] = {
 	__NR_socket, __NR_connect, __NR_bind, __NR_listen, __NR_accept4, __NR_kill, __NR_tkill,
 	__NR_tgkill, __NR_rt_sigqueueinfo, __NR_rt_tgsigqueueinfo, __NR_sched_setaffinity,
-	__NR_sched_setscheduler, __NR_sched_setparam, __NR_setpriority, __NR_kcmp,
+	__NR_sched_setscheduler, __NR_sched_setparam, __NR_sched_setattr, __NR_setpriority,
+	__NR_ioprio_set, __NR_kcmp, __NR_mq_open, __NR_mq_unlink,
 	__NR_ptrace, __NR_process_vm_readv, __NR_process_vm_writev,
 	__NR_unlinkat, __NR_renameat2, __NR_mkdirat, __NR_mknodat, __NR_linkat, __NR_symlinkat,
 	__NR_fchmod, __NR_fchmodat, __NR_fchown, __NR_fchownat, __NR_truncate, __NR_utimensat,
@@ -243,6 +249,28 @@ static const int refused[] = {
 #endif
 #ifdef __NR_shmget	/* where programs share pictures with X11 */
 	__NR_shmget, __NR_shmat, __NR_shmctl, __NR_msgget, __NR_msgctl, __NR_semget, __NR_semctl,
+	__NR_msgsnd, __NR_msgrcv,
+#endif
+#ifdef __NR_semop
+	__NR_semop,
+#endif
+#ifdef __NR_semtimedop
+	__NR_semtimedop,
+#endif
+#ifdef __NR_socketcall	/* 32 bits: more names for the same */
+	__NR_socketcall,
+#endif
+#ifdef __NR_chown32
+	__NR_chown32, __NR_lchown32, __NR_fchown32,
+#endif
+#ifdef __NR_truncate64
+	__NR_truncate64,
+#endif
+#ifdef __NR_utimensat_time64
+	__NR_utimensat_time64, __NR_clock_settime64, __NR_semtimedop_time64,
+#endif
+#ifdef __NR_move_pages
+	__NR_move_pages, __NR_migrate_pages,
 #endif
 #ifdef __NR_ipc
 	__NR_ipc,
@@ -300,19 +328,35 @@ static void when(struct filter *f, int call, unsigned action)
 	add(f, BPF_RET | BPF_K, action, 0, 0);
 }
 
+/* Look at an argument of the call; the half of it that counts. */
+static void load(struct filter *f, unsigned argument)
+{
+	add(f, BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[argument]) +
+	    (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0), 0, 0);
+}
+
 /* For one call: `good` if none of these bits are in the argument, else `bad`. */
 static void when_bits(struct filter *f, int call, unsigned argument, unsigned bits,
 		      unsigned bad, unsigned good)
 {
-	unsigned at = offsetof(struct seccomp_data, args[argument]);
-
-	if (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
-		at += 4;
 	add(f, BPF_JMP | BPF_JEQ | BPF_K, call, 0, 4);
-	add(f, BPF_LD | BPF_W | BPF_ABS, at, 0, 0);
+	load(f, argument);
 	add(f, BPF_JMP | BPF_JSET | BPF_K, bits, 0, 1);
 	add(f, BPF_RET | BPF_K, bad, 0, 0);
 	add(f, BPF_RET | BPF_K, good, 0, 0);
+}
+
+/* For fcntl under one of its numbers. */
+static void when_fcntl(struct filter *f, int call)
+{
+	const unsigned n = sizeof(allowed_fcntl) / sizeof(*allowed_fcntl);
+
+	add(f, BPF_JMP | BPF_JEQ | BPF_K, call, 0, n + 3);
+	load(f, 1);
+	for (unsigned i = 0; i < n; i++)
+		add(f, BPF_JMP | BPF_JEQ | BPF_K, allowed_fcntl[i], n - i, 0);
+	add(f, BPF_RET | BPF_K, ERROR(EPERM), 0, 0);
+	add(f, BPF_RET | BPF_K, SECCOMP_RET_ALLOW, 0, 0);
 }
 
 #define WRITES (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND | (O_TMPFILE & ~O_DIRECTORY))
@@ -327,9 +371,18 @@ static bool lock_calls(enum box kind)
 	add(&f, BPF_JMP | BPF_JEQ | BPF_K, ARCH, 1, 0);
 	add(&f, BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS, 0, 0);
 	add(&f, BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr), 0, 0);
+#ifdef __x86_64__	/* x32: every call once more, under another number */
+	add(&f, BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1);
+	add(&f, BPF_RET | BPF_K, ERROR(ENOSYS), 0, 0);
+#endif
 
 	/* our own limits, not those of other programs */
 	when_bits(&f, __NR_prlimit64, 0, ~0u, ERROR(EPERM), ok);
+	when(&f, __NR_ioctl, ERROR(ENOTTY));	/* could type into the terminal */
+	when_fcntl(&f, __NR_fcntl);
+#ifdef __NR_fcntl64
+	when_fcntl(&f, __NR_fcntl64);
+#endif
 	if (kind == BOX_PROGRAM) {
 		for (size_t i = 0; i < sizeof(refused) / sizeof(*refused); i++)
 			when(&f, refused[i], ERROR(EPERM));
@@ -353,15 +406,13 @@ static bool lock_calls(enum box kind)
 		when_bits(&f, __NR_mprotect, 2, PROT_EXEC, ERROR(EPERM), ok);
 		/* threads yes, processes no; clone3 hides its flags, clone doesn't */
 		add(&f, BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4);
-		add(&f, BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]) +
-		    (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0), 0, 0);
+		load(&f, 0);
 		add(&f, BPF_JMP | BPF_JSET | BPF_K, CLONE_THREAD, 0, 1);
 		add(&f, BPF_RET | BPF_K, ok, 0, 0);
 		add(&f, BPF_RET | BPF_K, ERROR(EPERM), 0, 0);
 #ifdef __NR_clone3
 		when(&f, __NR_clone3, ERROR(ENOSYS));
 #endif
-		when(&f, __NR_ioctl, ERROR(ENOTTY));
 		if (kind == BOX_FONTS) {
 			for (size_t i = 0; i < sizeof(allowed_fonts) / sizeof(*allowed_fonts); i++)
 				when(&f, allowed_fonts[i], ok);

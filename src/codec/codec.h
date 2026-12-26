@@ -39,7 +39,8 @@ struct image {
 	uint32_t full_w, full_h; /* bigger than w, h if read at a smaller size */
 
 	bool lossless;		/* the file kept every pixel exact */
-	bool more, damaged;
+	bool more, damaged, other;	/* see enum reply_flags */
+	unsigned primaries, transfer;	/* no profile, but these numbers of ITU-T H.273; 0: none */
 	struct {		/* TIFF: its own few details */
 		unsigned tag;
 		const char *text;
@@ -77,11 +78,12 @@ void image_from_native(struct image *img);
 void image_shrink(struct image *img, uint32_t fit_w, uint32_t fit_h);
 void image_edit(struct image *img, struct edit edit);
 bool image_is_gray(const struct image *img);
+size_t image_row(const struct image *img, uint32_t y, bool gray, uint8_t *to);
 void output_add(struct output *out, const void *data, size_t size);
 
 /* color.c */
 void color_to_srgb(struct image *img);
-bool color_fits_rgb(struct blob icc);
+bool color_fits(struct blob icc, bool gray);
 struct blob color_profile(const double points[8]);
 
 /* exif.c */

@@ -42,7 +42,10 @@ typedef void reader_func(const struct reply *reply, int fd, gpointer data);
 struct reader *reader_start(int image, const char *const *arguments, reader_func *func, gpointer data);
 void reader_ask(struct reader *reader, const struct ask *ask);
 void reader_stop(struct reader *reader);	/* no more answers */
+void reader_limit(struct reader *reader, unsigned seconds);	/* then it counts as broken */
+bool reader_sealed(int fd, uint64_t size);	/* can this memory be used without danger? */
 cairo_surface_t *reader_surface(const struct reply *reply, int fd);	/* NULL: not what it should be */
+void complain(const char *format, ...) G_GNUC_PRINTF(1, 2);	/* in the terminal */
 
 /* --- file.c: writing, without ever losing a file --- */
 

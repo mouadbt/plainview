@@ -174,7 +174,9 @@ bool jxl_read(const struct input *in, struct image *img, struct movie *movie)
 		fail(FAIL_BROKEN, "broken JPEG XL");
 	if (j->exif_size)
 		img->exif = exif_strip_header((struct blob){ j->exif, j->exif_size });
-	img->more = j->info.have_animation;
+	/* numbers beyond white, or more than colors and alpha: we have no place for them */
+	img->more = j->info.have_animation || j->info.exponent_bits_per_sample ||
+		    j->info.num_extra_channels > (j->info.alpha_bits ? 1 : 0);
 	if (j->info.have_animation && !in->save)
 		*movie = (struct movie){ jxl_next, jxl_rewind, j, movie->delay };
 	return true;
@@ -193,9 +195,10 @@ bool jxl_write(struct image *img, struct output *out)
 	JxlEncoderFrameSettings *settings;
 	JxlEncoderStatus status;
 	JxlBasicInfo info;
-	unsigned parts = img->opaque ? 3 : 4, part = img->depth / 8;
+	const bool gray = image_is_gray(img);
+	unsigned part = img->depth / 8, colors = gray ? 1 : 3, parts = colors + !img->opaque;
 	JxlPixelFormat format = { parts, part == 2 ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0 };
-	size_t n = (size_t)img->w * img->h;
+	size_t size = 0;
 
 	if (!encoder)
 		return false;
@@ -205,7 +208,7 @@ bool jxl_write(struct image *img, struct output *out)
 	info.xsize = img->w;
 	info.ysize = img->h;
 	info.bits_per_sample = img->depth;
-	info.num_color_channels = 3;
+	info.num_color_channels = colors;
 	info.num_extra_channels = img->opaque ? 0 : 1;
 	info.alpha_bits = img->opaque ? 0 : img->depth;
 	info.uses_original_profile = img->lossless;
@@ -215,7 +218,7 @@ bool jxl_write(struct image *img, struct output *out)
 	} else {
 		JxlColorEncoding srgb;
 
-		JxlColorEncodingSetToSRGB(&srgb, JXL_FALSE);
+		JxlColorEncodingSetToSRGB(&srgb, gray);
 		need(JxlEncoderSetColorEncoding(encoder, &srgb));
 	}
 	settings = JxlEncoderFrameSettingsCreate(encoder, NULL);
@@ -231,10 +234,9 @@ bool jxl_write(struct image *img, struct output *out)
 		need(JxlEncoderAddBox(encoder, "Exif", box, img->exif.size + 4, JXL_FALSE));
 		JxlEncoderCloseBoxes(encoder);
 	}
-	if (img->opaque)	/* close the gaps the alpha leaves */
-		for (size_t i = 1; i < n; i++)
-			memmove(img->px + i * 3 * part, img->px + i * 4 * part, 3 * part);
-	need(JxlEncoderAddImageFrame(settings, &format, img->px, n * parts * part));
+	for (uint32_t y = 0; y < img->h; y++)
+		size += image_row(img, y, gray, img->px + size);
+	need(JxlEncoderAddImageFrame(settings, &format, img->px, size));
 	JxlEncoderCloseInput(encoder);
 	do {
 		uint8_t piece[1 << 16], *next = piece;

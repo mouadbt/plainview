@@ -41,6 +41,41 @@ static void cmyk_to_rgb(uint8_t *p, uint32_t n)
 	}
 }
 
+static void open_jpeg(const struct input *in, struct jpeg_decompress_struct *d, struct jpeg_error_mgr *errors)
+{
+	d->err = jpeg_std_error(errors);
+	errors->error_exit = on_error;
+	errors->emit_message = on_message;
+	jpeg_create_decompress(d);
+	d->mem->max_memory_to_use = memory_limit;
+	jpeg_mem_src(d, in->data, in->size);
+	jpeg_save_markers(d, JPEG_APP0 + 1, 0xffff);
+	jpeg_save_markers(d, JPEG_APP0 + 2, 0xffff);
+	jpeg_read_header(d, TRUE);
+}
+
+static struct blob find_exif(const struct jpeg_decompress_struct *d)
+{
+	for (jpeg_saved_marker_ptr m = d->marker_list; m; m = m->next)
+		if (m->marker == JPEG_APP0 + 1 && m->data_length > 6 && !memcmp(m->data, "Exif\0", 6)) {
+			uint8_t *copy = mem(m->data_length, 1);
+
+			memcpy(copy, m->data, m->data_length);
+			return (struct blob){ copy + 6, m->data_length - 6 };
+		}
+	return (struct blob){ 0 };
+}
+
+/* Phones put a video, or a second picture for bright screens, behind the end. */
+static bool more_behind(const struct jpeg_source_mgr *source)
+{
+	size_t n = source->bytes_in_buffer;
+
+	while (n && !source->next_input_byte[n - 1])	/* only filled up */
+		n--;
+	return n > 4096;
+}
+
 bool jpeg_read(const struct input *in, struct image *img, struct movie *movie)
 {
 	struct jpeg_decompress_struct d;
@@ -52,23 +87,8 @@ bool jpeg_read(const struct input *in, struct image *img, struct movie *movie)
 	(void)movie;
 	if (!is_jpeg(in))
 		return false;
-	d.err = jpeg_std_error(&errors);
-	errors.error_exit = on_error;
-	errors.emit_message = on_message;
-	jpeg_create_decompress(&d);
-	d.mem->max_memory_to_use = memory_limit;
-	jpeg_mem_src(&d, in->data, in->size);
-	jpeg_save_markers(&d, JPEG_APP0 + 1, 0xffff);
-	jpeg_save_markers(&d, JPEG_APP0 + 2, 0xffff);
-	jpeg_read_header(&d, TRUE);
-
-	for (jpeg_saved_marker_ptr m = d.marker_list; m && !img->exif.size; m = m->next)
-		if (m->marker == JPEG_APP0 + 1 && m->data_length > 6 && !memcmp(m->data, "Exif\0", 6)) {
-			uint8_t *copy = mem(m->data_length, 1);
-
-			memcpy(copy, m->data, m->data_length);
-			img->exif = (struct blob){ copy + 6, m->data_length - 6 };
-		}
+	open_jpeg(in, &d, &errors);
+	img->exif = find_exif(&d);
 	if (jpeg_read_icc_profile(&d, &icc, &icc_size)) {
 		uint8_t *copy = mem(icc_size, 1);
 
@@ -112,6 +132,7 @@ bool jpeg_read(const struct input *in, struct image *img, struct movie *movie)
 	}
 	jpeg_finish_decompress(&d);
 	img->damaged = errors.num_warnings > 0;
+	img->more = cmyk || more_behind(d.src);		/* cmyk: we can't write inks */
 	jpeg_destroy_decompress(&d);
 	return true;
 }
@@ -204,30 +225,14 @@ static bool clean_segments(struct blob jpeg, uint32_t w, uint32_t h, struct outp
 				output_add(out, p + at, 10);
 				output_add(out, exif.data, exif.size);
 			}
-		} else if (marker < 0xe0 || marker == 0xe0 || marker == 0xee ||
+		} else if (marker < 0xe0 || marker == 0xee ||
+			   (marker == 0xe0 && size == 18 && !memcmp(body, "JFIF", 5)) ||
 			   (marker == 0xe2 && size > 16 && !memcmp(body, "ICC_PROFILE", 12))) {
 			output_add(out, p + at, size);
 		}
 		at += size;
 	}
 	return false;
-}
-
-static struct blob find_exif(const struct input *in)
-{
-	const uint8_t *p = in->data;
-	size_t at = 2;
-
-	while (at + 4 <= in->size && p[at] == 0xff && p[at + 1] != 0xda) {
-		size_t size = 2 + be16(p + at + 2);
-
-		if (size < 4 || size > in->size - at)
-			break;
-		if (p[at + 1] == 0xe1 && size > 10 && !memcmp(p + at + 4, "Exif\0", 6))
-			return (struct blob){ p + at + 10, size - 10 };
-		at += size;
-	}
-	return (struct blob){ 0 };
 }
 
 /*
@@ -242,7 +247,9 @@ bool jpeg_edit(const struct input *in, struct edit edit, struct output *out)
 		{ TJXOP_HFLIP, TJXOP_TRANSVERSE, TJXOP_VFLIP, TJXOP_TRANSPOSE },
 	};
 	tjtransform transform = { 0 };
-	struct edit all = { .turn = turn_from_exif(exif_orientation(find_exif(in))) };
+	struct jpeg_decompress_struct d;
+	struct jpeg_error_mgr errors;
+	struct edit all = { 0 };
 	struct rect crop;
 	int w, h, kind, space, new_w, new_h, mcu_w, mcu_h;
 	uint32_t want_w, want_h, sw, sh;
@@ -253,6 +260,9 @@ bool jpeg_edit(const struct input *in, struct edit edit, struct output *out)
 
 	if (!is_jpeg(in) || !(tj = tjInitTransform()))
 		return false;
+	open_jpeg(in, &d, &errors);
+	all.turn = turn_from_exif(exif_orientation(find_exif(&d)));
+	jpeg_destroy_decompress(&d);
 	if (tjDecompressHeader3(tj, in->data, in->size, &w, &h, &kind, &space) ||
 	    kind < 0 || kind >= TJ_NUMSAMP || space == TJCS_CMYK || space == TJCS_YCCK)
 		goto out;

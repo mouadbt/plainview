@@ -8,7 +8,7 @@ import sys
 import tempfile
 import zlib
 
-from client import (ANIMATED, CODEC, DAMAGED, FAILED, FILE, OPAQUE, PIXELS, WHOLE, Codec, save, view)
+from client import (ANIMATED, CODEC, DAMAGED, FAILED, FILE, MORE, OPAQUE, OTHER, PIXELS, WHOLE, Codec, save, view)
 
 checks = 0
 folder = tempfile.mkdtemp(prefix="plainview-test-")
@@ -153,6 +153,30 @@ for name, kind, crop, more in (("lossless", "jpeg", (0, 0, H, W), 1), ("jpeg", "
     check("no old preview left", b"PREVIEW" not in r.data, name)
     check("the camera is still known", b"Cam\0" in r.data, name)
 
+for fill in b"", b"\xff", b"\xff\xff\xff":     # allowed before every part of a JPEG
+    path = write("fill.jpg", data[:2] + fill + b"\xff\xe1" + struct.pack(">H", len(marker) + 2) + marker + data[2:])
+    r = save(path, "jpeg", 0, 0, 48, 48)
+    want = flat(by_hand(by_hand(rows, 0, 0, W, H, 0, 1), 0, 0, 48, 48, 0, 0))
+    check("the right part of it", worst(pixels(view(write("b.jpg", r.data))), want) <= (2 if lossless else 8), fill)
+
+# --- what would be lost if the original was replaced ---
+tail = b"\0\0\0\x18ftypmp42" + b"VIDEO" * 2000
+for what, end, more in ("nothing", b"", 0), ("filled up", bytes(9000), 0), ("a video", tail, MORE), ("a JPEG", data * 9, MORE):
+    r = view(write("behind.jpg", data + end))
+    check("behind the picture: " + what, r.kind == PIXELS and r.flags & MORE == more and not r.flags & DAMAGED, r.flags)
+small = b"JFXX\0\x10\xff\xd8\xff" + b"PREVIEW" * 9 + b"\xff\xd9"
+path = write("jfxx.jpg", data[:20] + b"\xff\xe0" + struct.pack(">H", len(small) + 2) + small + data[20:])
+check("another kind of preview is left out", b"PREVIEW" not in save(path, "jpeg", 0, 0, 48, 48).data)
+with open(photo, "rb") as f:
+    check("a PNG with a wrong name", view(write("photo.jpg", f.read())).flags & OTHER)
+check("a right name", not view(photo).flags & OTHER and not view(jpeg).flags & OTHER)
+line, colors = bytes([W, 200, 0, 0]), b"".join(bytes([i, i, i, 0]) for i in range(256))
+packed = line * H + b"\0\1"
+head = (b"BM" + struct.pack("<I2HI", 0, 0, 0, 54 + 1024) +
+        struct.pack("<3I2H6I", 40, W, H, 1, 8, 1, len(packed), 0, 0, 256, 0) + colors)
+for what, body, flag in ("whole", packed, 0), ("no end mark", line * H, 0), ("half", line * (H // 2), DAMAGED):
+    check("packed BMP: " + what, view(write("rle.bmp", head + body)).flags & DAMAGED == flag)
+
 # --- 16 bits and color profiles ---
 deep = [[(x * 680 + 3, y * 1000 + 5, 40000) for x in range(W)] for y in range(H)]
 profile = zlib.compress(b"not a real profile, but it has to be carried along")
@@ -163,6 +187,125 @@ check("16 bits stay 16 bits", body[b"IHDR"][8] == 16)
 if "tiff" not in missing:
     r = save(write("deep.tiff", save(write("deep.png", raw), "tiff").data), "png")
     check("also through a TIFF", dict(chunks(r.data))[b"IHDR"][8] == 16)
+
+
+def numbers(data):
+    """the rows of a 16 bit PNG, exactly"""
+    body, all_data = dict(chunks(data)), b"".join(d for k, d in chunks(data) if k == b"IDAT")
+    w, h, depth, color = struct.unpack(">2I2B", body[b"IHDR"][:10])
+    check("16 bits", depth == 16, depth)
+    step = {0: 2, 2: 6, 4: 4, 6: 8}[color]
+    packed, last, rows, n = zlib.decompress(all_data), bytes(w * step), [], w * step + 1
+    for y in range(h):
+        kind, row = packed[y * n], bytearray(packed[y * n + 1:(y + 1) * n])
+        for i in range(len(row)):
+            a, b, c = row[i - step] if i >= step else 0, last[i], last[i - step] if i >= step else 0
+            p = a + b - c
+            row[i] = row[i] + (0, a, b, (a + b) // 2, min((abs(p - a), 0, a), (abs(p - b), 1, b),
+                                                         (abs(p - c), 2, c))[2])[kind] & 255
+        last = bytes(row)
+        rows.append(struct.unpack(f">{w * step // 2}H", last))
+    return rows
+
+
+gray = [[x * 680 + y * 7 + 3 for x in range(W)] for y in range(H)]
+curve = b"curv" + bytes(4) + struct.pack(">IH", 1, 0x1cd) + bytes(2)     # gamma 1.8
+white = b"XYZ " + bytes(4) + struct.pack(">3I", 0xf6d6, 0x10000, 0xd32d)
+icc = (struct.pack(">I4sI", 128 + 28 + 36, bytes(4), 0x02100000) + b"mntrGRAYXYZ " + bytes(12) + b"acsp" + bytes(28) +
+       struct.pack(">3I", 0xf6d6, 0x10000, 0xd32d) + bytes(48) + struct.pack(">I", 2) +
+       b"kTRC" + struct.pack(">2I", 156, 16) + b"wtpt" + struct.pack(">2I", 172, 20) + curve + white)
+path = write("gray.png", png([struct.pack(f">{W}H", *row) for row in gray], W, 16, 0,
+                             chunk(b"iCCP", b"gray\0\0" + zlib.compress(icc))))
+r = view(path)
+check("a profile for gray counts", abs(r.pixel(48, 0)[1] - round(255 * ((gray[0][48] / 65535) ** 1.8 * 1.055 ** 2.4) ** (1 / 2.4)
+                                                                 - 14)) <= 3, r.pixel(48, 0))
+r = save(path, "png")
+check("gray stays gray", dict(chunks(r.data))[b"IHDR"][9] == 0 and numbers(r.data) == [tuple(row) for row in gray])
+check("and keeps its profile", zlib.decompress(dict(chunks(r.data))[b"iCCP"].split(b"\0", 2)[2]) == icc)
+for kind in "tiff", "jxl":
+    if kind not in missing:
+        r = save(write("gray." + kind, save(path, kind).data), "png")
+        check("also as " + kind, numbers(r.data) == [tuple(row) for row in gray])
+        check("with the profile", b"iCCP" in dict(chunks(r.data)), kind)
+if "avif" not in missing:     # it only stores colors: then the gray has to become sRGB, not 8 bits
+    r = save(write("gray.avif", save(path, "avif").data), "png")
+    check("16 bits as AVIF", any(v % 257 for v in numbers(r.data)[9]))
+
+
+# --- the many ways to put 16 bits into a TIFF ---
+def tiff(blocks, w, h, kind, samples, *more, bits=16):
+    tags = [(256, 4, w), (257, 4, h), (258, 3, bits), (259, 3, 1), (262, 3, kind), (277, 3, samples), *more]
+    tags = {t[0]: t[1:] for t in tags}
+    tags[324 if 322 in tags else 273] = (4, *[0] * len(blocks))
+    tags[325 if 322 in tags else 279] = (4, *map(len, blocks))
+    tags[258] = (3, *[bits] * samples)
+    at = 8 + 2 + 12 * len(tags) + 4
+    extra = sum(len(v[1:]) * (2 if v[0] == 3 else 4) for v in tags.values()) + 4 * len(tags)
+    offsets, place = [], at + extra
+    for b in blocks:
+        offsets.append(place)
+        place += len(b)
+    tags[324 if 322 in tags else 273] = (4, *offsets)
+    table, far = b"", b""
+    for tag in sorted(tags):
+        kind_of, *values = tags[tag]
+        body = struct.pack(f"<{len(values)}{'H' if kind_of == 3 else 'I'}", *values)
+        if len(body) > 4:
+            table += struct.pack("<2HII", tag, kind_of, len(values), at + len(far))
+            far += body + bytes(-len(body) % 4)
+        else:
+            table += struct.pack("<2HI", tag, kind_of, len(values)) + body.ljust(4, b"\0")
+    return b"II*\0\x08\0\0\0" + struct.pack("<H", len(tags)) + table + bytes(4) + far.ljust(extra, b"\0") + b"".join(blocks)
+
+
+def tiles(rows, side=32):
+    for y in range(0, H, side):
+        for x in range(0, W, side):
+            yield b"".join(struct.pack(f"<{side * len(rows[0][0])}H", *flat(row[x:x + side])) for row in rows[y:y + side])
+
+
+pack = lambda rows: [struct.pack(f"<{len(row) * len(row[0])}H", *flat(row)) for row in rows]
+one = lambda c: [[(p[c],) for p in row] for row in deep]
+SEPARATE, ROW, TILE = (284, 3, 2), (278, 4, 1), ((322, 3, 32), (323, 3, 32))
+glassy = [[(*p, 65535 if x % 2 else 30000) for x, p in enumerate(row)] for row in deep]
+times = [[(*((c * a + 32767) // 65535 for c in p), a) for *p, a in row] for row in glassy]
+if "tiff" not in missing:
+    for what, file, want, off in (
+            ("strips", tiff(pack(deep), W, H, 2, 3, ROW), deep, 0),
+            ("planes", tiff(sum((pack(one(c)) for c in range(3)), []), W, H, 2, 3, ROW, SEPARATE), deep, 0),
+            ("tiles", tiff([*tiles(deep)], W, H, 2, 3, *TILE), deep, 0),
+            ("tiles in planes", tiff(sum(([*tiles(one(c))] for c in range(3)), []), W, H, 2, 3, *TILE, SEPARATE), deep, 0),
+            ("alpha", tiff(pack(glassy), W, H, 2, 4, ROW, (338, 3, 2)), glassy, 0),
+            ("alpha multiplied in", tiff(pack(times), W, H, 2, 4, ROW, (338, 3, 1)), glassy, 2),
+            ("white is 0", tiff([struct.pack(f"<{W}H", *(65535 - v for v in row)) for row in gray], W, H, 0, 1, ROW),
+             [[(v,) for v in row] for row in gray], 0)):
+        path = write("layout.tif", file)
+        r = view(path)
+        check("opens " + what, r.kind == PIXELS and not r.flags & (MORE | DAMAGED | OTHER), r.text, r.flags)
+        new = numbers(save(path, "png").data)
+        check("keeps every bit: " + what, max(abs(a - b) for x, y in zip(new, want) for a, b in zip(x, flat(y))) <= off)
+    five = [[(*p, 1, 2) for p in row] for row in deep]
+    for what, file in (("more channels", tiff(pack(five), W, H, 2, 5, ROW, (338, 3, 2, 0))),
+                       ("inks", tiff([bytes(4 * W)] * H, W, H, 5, 4, ROW, bits=8)),
+                       ("another image inside", tiff(pack(deep), W, H, 2, 3, ROW, (330, 4, 8)))):
+        r = view(write("layout.tif", file))
+        check("would be lost: " + what, r.kind != PIXELS or r.flags & MORE, r.flags)
+    whole = tiff([bytes([200, 150, 100] * W)] * H, W, H, 2, 3, ROW, bits=8)
+    check("whole", not view(write("half.tif", whole)).flags & DAMAGED)
+    r = view(write("half.tif", whole[:len(whole) // 2]))
+    check("half a TIFF is damaged", r.flags & DAMAGED and r.pixel(5, 5)[1:] == (200, 150, 100), r.flags)
+
+# --- colors that are only named, for bright screens ---
+for kind, bits in ("avif", 10), ("heic", 10):
+    if kind in missing:
+        continue
+    data = save(write("deep.png", raw), kind).data
+    at = data.find(b"nclx")
+    if at < 0:
+        continue
+    r = save(write("hdr." + kind, data[:at + 4] + struct.pack(">2H", 9, 16) + data[at + 8:]), kind, 0, 0, 40, 40)
+    at = r.data.find(b"nclx")
+    check("the brightness curve stays: " + kind, at > 0 and r.data[at + 4:at + 8] == struct.pack(">2H", 9, 16), r.data[at:at + 9])
 
 # --- see-through pixels ---
 rgba = [[(200, 100, 50, x * 255 // 95) for x in range(W)] for y in range(H)]

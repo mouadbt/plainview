@@ -36,8 +36,9 @@ enum reply_flags {
 	IS_OPAQUE = 1 << 1,
 	IS_ANIMATED = 1 << 2,	/* ASK_NEXT gives the next frame */
 	IS_VECTOR = 1 << 3,	/* no pixels yet, ASK_DRAW gives some */
-	HAS_MORE = 1 << 4,	/* pages or images we don't show */
+	HAS_MORE = 1 << 4,	/* pages, a video ...: it would be lost in a new file */
 	IS_DAMAGED = 1 << 5,	/* only a part could be read */
+	IS_OTHER = 1 << 6,	/* another format than its name says */
 };
 
 enum reason {

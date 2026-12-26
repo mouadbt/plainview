@@ -5,7 +5,9 @@
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <glib-unix.h>
 #include <math.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -25,11 +27,31 @@ struct job {
 	uint64_t size;
 };
 
-/* Not before everything is saved. What was copied has to stay, too: it lives in here. */
-void viewer_maybe_quit(struct viewer *v)
+#define SAVE_LIMIT	600	/* seconds; then something is wrong */
+
+/* Logging out, or the terminal was closed: first finish the file. */
+static gboolean on_signal(gpointer data)
 {
-	if (v->closing && !v->jobs && !v->clip)
+	struct viewer *v = data;
+
+	if (!v->ended)
+		g_timeout_add_seconds(10, on_signal, v);	/* longer than that nobody waits */
+	else if (!v->writing)
 		gtk_main_quit();
+	v->ended = v->closing = true;
+	return G_SOURCE_CONTINUE;
+}
+
+/* Only while we save: at all other times a signal just ends us. */
+static void hold_signals(struct viewer *v, bool on)
+{
+	static const int numbers[] = { SIGHUP, SIGTERM, SIGINT };
+
+	for (int i = 0; i < 3; i++) {
+		if (v->signals[i])
+			g_source_remove(v->signals[i]);
+		v->signals[i] = on ? g_unix_signal_add(numbers[i], on_signal, v) : 0;
+	}
 }
 
 static void job_end(struct job *j, const char *path, const char *error)
@@ -45,6 +67,8 @@ static void job_end(struct job *j, const char *path, const char *error)
 	picture_unref(j->p);
 	g_free(j);
 	v->jobs--;
+	if (!--v->saving)
+		hold_signals(v, false);
 	viewer_maybe_quit(v);
 }
 
@@ -68,6 +92,7 @@ static void on_written(GObject *source, GAsyncResult *result, gpointer data)
 	char *path = g_task_propagate_pointer(G_TASK(result), &error);
 
 	(void)source;
+	((struct job *)data)->v->writing--;
 	job_end(data, path, error ? error->message : NULL);
 	g_clear_error(&error);
 	g_free(path);
@@ -77,6 +102,7 @@ static void job_write(struct job *j)
 {
 	GTask *task = g_task_new(NULL, NULL, on_written, j);
 
+	j->v->writing++;
 	g_task_set_task_data(task, j, NULL);
 	g_task_run_in_thread(task, write_thread);
 	g_object_unref(task);
@@ -113,7 +139,7 @@ static void on_encoded(const struct reply *r, int fd, gpointer data)
 		job_encode(j);
 		return;
 	}
-	if (r && r->kind == REPLY_FILE && fd >= 0 && r->size)
+	if (r && r->kind == REPLY_FILE && r->size && reader_sealed(fd, r->size))
 		j->data = fcntl(fd, F_DUPFD_CLOEXEC, 3);
 	if (j->data < 0) {
 		job_end(j, NULL, r && r->kind == REPLY_FAILED ? r->text : "the reader broke on it");
@@ -125,7 +151,9 @@ static void on_encoded(const struct reply *r, int fd, gpointer data)
 		return;
 	}
 	j->reader = reader_start(j->data, check, on_checked, j);
-	if (!j->reader)
+	if (j->reader)
+		reader_limit(j->reader, SAVE_LIMIT);
+	else
 		job_end(j, NULL, "can't start the reader");
 }
 
@@ -134,13 +162,17 @@ static struct reader *start_edit(struct picture *p, const char *kind, const stru
 {
 	const uint32_t numbers[] = { e->crop.x, e->crop.y, e->crop.w, e->crop.h,
 				     e->turn.mirror, e->turn.quarter };
+	struct reader *reader;
 	char text[6][16];
 
 	for (int i = 0; i < 6; i++)
 		g_snprintf(text[i], sizeof(text[i]), "%u", numbers[i]);
-	return reader_start(p->fd, (const char *const[]){
+	reader = reader_start(p->fd, (const char *const[]){
 		"save", p->ext, kind, text[0], text[1], text[2], text[3], text[4], text[5],
 		p->magick ? "magick" : NULL, NULL }, func, data);
+	if (reader)
+		reader_limit(reader, SAVE_LIMIT);
+	return reader;
 }
 
 static void job_encode(struct job *j)
@@ -165,13 +197,14 @@ const char *save_can_replace(struct picture *p)
 	char *real;
 	const char *kind;
 
-	/* the rest of a damaged file, or its other pages, would be lost */
-	if (!p->path || p->state != READY || p->flags & (HAS_MORE | IS_DAMAGED | IS_ANIMATED | IS_VECTOR))
+	/* what we don't show, or what ImageMagick didn't tell us about, would be lost */
+	if (!p->path || p->state != READY || p->magick || !p->format || !p->format->save ||
+	    p->flags & (HAS_MORE | IS_DAMAGED | IS_ANIMATED | IS_VECTOR | IS_OTHER))
 		return NULL;
 	real = realpath(p->path, NULL);
 	kind = save_kind(real);
 	free(real);
-	return kind;
+	return kind && !strcmp(kind, p->format->save) ? kind : NULL;
 }
 
 void save_start(struct viewer *v, struct picture *p, GArray *steps, struct edit edit, bool replace)
@@ -191,6 +224,8 @@ void save_start(struct viewer *v, struct picture *p, GArray *steps, struct edit 
 	j->target.stamp = p->stamp;
 	j->kind = replace ? save_can_replace(p) : save_kind(j->target.name);
 	v->jobs++;
+	if (!v->saving++)
+		hold_signals(v, true);
 	if (!j->kind && !replace)
 		j->kind = j->target.suffix = "png";
 	if (!j->kind)
@@ -257,7 +292,7 @@ static void copy_end(struct copy *c, GBytes *png)
 static void on_copied(const struct reply *r, int fd, gpointer data)
 {
 	struct copy *c = data;
-	GMappedFile *map = r && r->kind == REPLY_FILE && fd >= 0 ?
+	GMappedFile *map = r && r->kind == REPLY_FILE && r->size && reader_sealed(fd, r->size) ?
 			   g_mapped_file_new_from_fd(fd, FALSE, NULL) : NULL;
 	GBytes *png = map ? g_mapped_file_get_bytes(map) : NULL;
 

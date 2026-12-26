@@ -51,6 +51,7 @@ _Noreturn static void run(const char *program, const char *kind, bool deep, int 
 	snprintf(image, sizeof(image), "%s:/proc/self/fd/0[0]", kind);
 	snprintf(memory, sizeof(memory), "%lluMiB", (unsigned long long)memory_limit >> 20);
 	dup2(answer, STDOUT_FILENO);
+	close(SOCKET_FD);	/* it has nothing to tell the window */
 	if (null >= 0)
 		dup2(null, STDERR_FILENO);
 	box_lock(BOX_PROGRAM);
