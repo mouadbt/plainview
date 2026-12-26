@@ -28,7 +28,7 @@ the way. Everything is a key away, and `?` lists the keys.
 
 It needs Linux, a C compiler, make, pkg-config and these libraries. Those on the
 last line of each list can be left out; their formats then go through ImageMagick,
-or are not there.
+or are not there. Without turbojpeg, turned JPEGs are compressed again.
 
     # Arch
     sudo pacman -S --needed base-devel gtk3 libjpeg-turbo libpng lcms2 \
