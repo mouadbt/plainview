@@ -34,7 +34,7 @@ if sys.argv[1] == "save" and lie == "take memory away":
         os.ftruncate(fd, 0)
         os.ftruncate(fd, 40000)
 elif sys.argv[1] == "save" and lie == "never answer":
-    time.sleep(100)
+    time.sleep(8)
 elif lie == "a file as memory":
     send(PIXELS, 0)
 elif lie == "wrong size":
